@@ -14,6 +14,7 @@ import { useViewport } from "./useViewport";
 import { CONTACT_COUNTRY_CODES, contactDigitsRequired } from "./contactCodes";
 import { useAuth } from "./context/AuthContext";
 import api from "./services/api";
+import { shrinkImage, MAX_UPLOAD_SIZE } from "./shrinkImage";
 
 import AddCarWizard from "./AddCarWizard";
 import { generateRentalAgreementPdf } from "./rentalAgreement";
@@ -1699,7 +1700,7 @@ export default function FleetOpzApp() {
   };
 
   const ALLOWED_ATTACHMENT_EXTENSIONS = ["jpg", "jpeg", "png", "pdf", "doc", "docx", "xls", "xlsx"];
-  const MAX_ATTACHMENT_SIZE = 5 * 1024 * 1024; // 5MB
+  const MAX_ATTACHMENT_SIZE = MAX_UPLOAD_SIZE; // 2MB — photos are auto-shrunk to fit
 
   // Validates one file, then uploads it to object storage — resolving to its
   // attachment record ({ name, type, size, url }, url pointing at the
@@ -1708,20 +1709,26 @@ export default function FleetOpzApp() {
   // Every file is still checked individually against the same type/size
   // rules (nothing loosened for a multi-file selection); the backend
   // re-checks both too, since this is a network call a request can bypass.
-  const readAttachmentFile = (file) => new Promise((resolve, reject) => {
-    const ext = file.name.split(".").pop().toLowerCase();
+  const readAttachmentFile = async (original) => {
+    const ext = original.name.split(".").pop().toLowerCase();
     if (!ALLOWED_ATTACHMENT_EXTENSIONS.includes(ext)) {
-      reject(`Unsupported file type ".${ext}". Allowed: JPG, JPEG, PNG, PDF, DOC, DOCX, XLS, XLSX.`);
-      return;
+      throw `Unsupported file type ".${ext}". Allowed: JPG, JPEG, PNG, PDF, DOC, DOCX, XLS, XLSX.`;
     }
+    // Large phone photos are shrunk automatically so staff never see a size
+    // error for a picture; only documents (which can't be shrunk) can fail.
+    const file = await shrinkImage(original, MAX_ATTACHMENT_SIZE);
     if (file.size > MAX_ATTACHMENT_SIZE) {
-      reject(`"${file.name}" is too large (${(file.size / (1024 * 1024)).toFixed(1)}MB). Maximum size is 5MB.`);
-      return;
+      const mb = (file.size / (1024 * 1024)).toFixed(1);
+      throw ["jpg", "jpeg", "png"].includes(ext)
+        ? `"${original.name}" (${mb}MB) couldn't be reduced below 2MB. Please choose a different photo.`
+        : `"${original.name}" is too large (${mb}MB). Maximum size is 2MB — for a scanned document, upload a photo of it instead.`;
     }
-    api.upload("/uploads/attachments", file)
-      .then((uploaded) => resolve(uploaded))
-      .catch(() => reject(`Couldn't upload "${file.name}". Please try again.`));
-  });
+    try {
+      return await api.upload("/uploads/attachments", file);
+    } catch {
+      throw `Couldn't upload "${original.name}". Please try again.`;
+    }
+  };
 
   // Multiple files can be selected at once (or the picker used repeatedly to
   // add more) — each accepted file is appended to the existing list rather
@@ -3007,7 +3014,7 @@ export default function FleetOpzApp() {
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, alignItems: "start" }}>
                   <div>
                     <label style={{ fontSize: 11, fontWeight: 600, color: C.textSec, display: "block", marginBottom: 6 }}>
-                      File Attachment <span style={{ fontWeight: 400, color: C.textMuted }}>( image or document, max 5MB)</span>
+                      File Attachment <span style={{ fontWeight: 400, color: C.textMuted }}>( image or document, max 2MB — photos are reduced automatically)</span>
                     </label>
 
                     {/* Always shown (not just when empty) so more files can be

@@ -45,11 +45,41 @@ async function request(method, path, body) {
   return data;
 }
 
+// Multipart upload — separate from request() because it must NOT set a
+// JSON Content-Type (the browser sets its own multipart boundary) and sends
+// a File/Blob body instead of a JSON-stringified one.
+async function upload(path, file) {
+  const headers = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const formData = new FormData();
+  formData.append("file", file);
+
+  const res = await fetch(`${BASE_URL}${path}`, { method: "POST", headers, body: formData });
+
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    // no/invalid JSON body — leave data as null
+  }
+
+  if (!res.ok) {
+    const message = (data && data.message) || `Upload failed (${res.status})`;
+    const err = new Error(message);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
 export const api = {
   get: (path) => request("GET", path),
   post: (path, body) => request("POST", path, body),
   put: (path, body) => request("PUT", path, body),
   del: (path) => request("DELETE", path),
+  upload,
 };
 
 export default api;

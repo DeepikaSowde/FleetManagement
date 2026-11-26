@@ -19,6 +19,7 @@ const investorRoutes = require("./routes/investorRoutes");
 const investorTxRoutes = require("./routes/investorTxRoutes");
 const ownershipRoutes = require("./routes/ownershipRoutes");
 const companyLoanRoutes = require("./routes/companyLoanRoutes");
+const uploadRoutes = require("./routes/uploadRoutes");
 const { errorHandler, notFound } = require("./middleware/errorHandler");
 const { attachUser } = require("./middleware/auth");
 const { investorScope } = require("./middleware/investorScope");
@@ -52,6 +53,7 @@ app.use("/api/investors", investorRoutes);
 app.use("/api/investor-transactions", investorTxRoutes);
 app.use("/api/ownership", ownershipRoutes);
 app.use("/api/company-loans", companyLoanRoutes);
+app.use("/api/uploads/attachments", uploadRoutes);
 
 // ── Fallbacks (must be last) ────────────────────────────────────────────────
 app.use(notFound);
