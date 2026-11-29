@@ -906,6 +906,9 @@ export default function FleetOpzApp() {
     return key ? restrictedLicenses.find(r => normalizeLicense(r.licenseNumber) === key) : undefined;
   };
   const RESTRICTED_LICENSE_ERROR = "This driving license has an active criminal case. Booking cannot be created.";
+  // Step 1's IC Number format message — also used for an Additional Driver's
+  // Driving License No., which follows the same IC rule.
+  const IC_FORMAT_ERROR = "Enter a valid Emirates ID (15 digits, e.g. 784-1990-1234567-1) or a passport number (6-9 characters)";
   const RESTRICTED_IC_ERROR = "This IC number is on the Restricted Licences list (active criminal case). Booking cannot be created.";
 
   // Singapore rule: a Singapore driving licence number IS the holder's NRIC/FIN,
@@ -933,7 +936,7 @@ export default function FleetOpzApp() {
     if (!newBookingData.customer.trim()) errors.customer = "Customer Name is required";
     else if (!isValidPersonName(newBookingData.customer)) errors.customer = NAME_ERROR;
     if (!isValidEmiratesIdOrPassport(newBookingData.ic)) {
-      errors.ic = "Enter a valid Emirates ID (15 digits, e.g. 784-1990-1234567-1) or a passport number (6-9 characters)";
+      errors.ic = IC_FORMAT_ERROR;
     } else if (findRestrictedLicense(newBookingData.ic)) {
       // A restricted number must be caught whichever field it is typed into.
       errors.ic = RESTRICTED_IC_ERROR;
@@ -986,45 +989,138 @@ export default function FleetOpzApp() {
     if (newBookingData.address.length > ADDRESS_MAX_LENGTH) {
       errors.address = `Address must be ${ADDRESS_MAX_LENGTH} characters or fewer (currently ${newBookingData.address.length}).`;
     }
-    // Additional Drivers — same rules as the main customer/license fields
-    // above, applied per driver. Keyed by driver id so each row's errors
-    // render under that row without colliding with any other driver's.
-    // Runs identically in New Booking, Edit Booking, and Extension (this is
-    // the one Step 1 shared by all three), so editing an existing driver's
-    // details is re-validated the same way before it can be saved.
+    // (Additional Drivers are entered on Step 2, so they are validated there —
+    // see validateAdditionalDrivers, called from validateStep2.)
+    return errors;
+  };
+
+  // ── Additional Drivers ────────────────────────────────────────────────────
+  // The section lives on Step 2 (Booking Details), so its checks run with
+  // Step 2: on Step 2's Next, and again on final submit, which then returns to
+  // Step 2 (never Step 1) and scrolls to the first invalid field. The section
+  // is optional, but every driver that has been added must be complete.
+  // Errors are keyed `driver_<id>_<field>`, which is also each input's DOM id.
+  const DRIVER_FIELDS = ["name", "license", "licenseExpiry", "contact"];
+  const driverErrorKey = (id, field) => `driver_${id}_${field}`;
+
+  // One field's error for one driver ("" when it's fine). Single source of
+  // truth for the Next/submit checks and the as-you-type checks below.
+  const driverFieldError = (d, field) => {
+    if (field === "name") {
+      const v = (d.name || "").trim();
+      if (!v) return "Driver name is required.";
+      if (!isValidDriverName(v)) return DRIVER_NAME_ERROR;
+      return "";
+    }
+    if (field === "license") {
+      const v = (d.license || "").trim();
+      if (!v) return "Driving License No. is required.";
+      if (!isValidDriverLicenseChars(v)) return DRIVER_LICENSE_CHARS_ERROR;
+      // The same rule as Step 1's IC Number (isValidEmiratesIdOrPassport) —
+      // a driver's licence number is their IC/NRIC (or passport) number.
+      // A driver already saved on the booking being edited/extended keeps the
+      // number it was saved with, so older records stay editable.
+      const original = editingBookingId ? fleetData.bookings.find(b => b.id === editingBookingId) : null;
+      const savedSame = (original?.additionalDrivers || []).some(od => od.id === d.id && normalizeLicense(od.license) === normalizeLicense(v));
+      if (!savedSame && !isValidEmiratesIdOrPassport(v)) return IC_FORMAT_ERROR;
+      if (findRestrictedLicense(v)) return RESTRICTED_LICENSE_ERROR;
+      return "";
+    }
+    if (field === "licenseExpiry") {
+      if (!d.licenseExpiry) return "License Expiry Date is required.";
+      if (d.licenseExpiry <= new Date().toLocaleDateString("en-CA")) return "License expiry date must be a future date.";
+      return "";
+    }
+    if (field === "contact") {
+      const reqDigits = contactDigitsRequired(d.contactCountryCode || "+65");
+      if ((d.contact || "").trim().length !== reqDigits) return `Contact number must be exactly ${reqDigits} digits.`;
+      return "";
+    }
+    return "";
+  };
+
+  const validateAdditionalDrivers = () => {
+    const errors = {};
     newBookingData.additionalDrivers.forEach((d) => {
-      const dName = (d.name || "").trim();
-      if (!dName) {
-        errors[`driver_${d.id}_name`] = "Driver name is required.";
-      } else if (!isValidDriverName(dName)) {
-        errors[`driver_${d.id}_name`] = DRIVER_NAME_ERROR;
-      }
-
-      const dLicense = (d.license || "").trim();
-      if (!dLicense) {
-        errors[`driver_${d.id}_license`] = "Driving License No. is required.";
-      } else if (!isValidDriverLicenseChars(dLicense)) {
-        errors[`driver_${d.id}_license`] = DRIVER_LICENSE_CHARS_ERROR;
-      } else {
-        const restrictedMatch = restrictedLicenses.find(
-          r => normalizeLicense(r.licenseNumber) === normalizeLicense(dLicense)
-        );
-        if (restrictedMatch) errors[`driver_${d.id}_license`] = "This driving license has an active criminal case. Booking cannot be created.";
-      }
-
-      if (!d.licenseExpiry) {
-        errors[`driver_${d.id}_licenseExpiry`] = "License Expiry Date is required.";
-      } else if (d.licenseExpiry <= new Date().toLocaleDateString("en-CA")) {
-        errors[`driver_${d.id}_licenseExpiry`] = "License expiry date must be a future date.";
-      }
-
-      const dCode = d.contactCountryCode || "+65";
-      const dReqDigits = contactDigitsRequired(dCode);
-      if ((d.contact || "").trim().length !== dReqDigits) {
-        errors[`driver_${d.id}_contact`] = `Contact number must be exactly ${dReqDigits} digits.`;
-      }
+      DRIVER_FIELDS.forEach((field) => {
+        const msg = driverFieldError(d, field);
+        if (msg) errors[driverErrorKey(d.id, field)] = msg;
+      });
     });
     return errors;
+  };
+
+  // Drops every driver_* error, so a fresh check (or a removed driver) never
+  // leaves a stale message behind.
+  const withoutDriverErrors = (errs) =>
+    Object.fromEntries(Object.entries(errs).filter(([k]) => !k.startsWith("driver_")));
+
+  // The first invalid driver field, in on-screen order, or null.
+  const firstDriverErrorKey = (errors) => {
+    for (const d of newBookingData.additionalDrivers) {
+      for (const field of DRIVER_FIELDS) {
+        const key = driverErrorKey(d.id, field);
+        if (errors[key]) return key;
+      }
+    }
+    return null;
+  };
+
+  // Set to an invalid driver field's key to bring it into view once Step 2 is
+  // on screen (after Next on Step 2, or a final-submit jump back to Step 2).
+  const [driverFocusKey, setDriverFocusKey] = useState(null);
+  useEffect(() => {
+    if (!driverFocusKey || bookingStep !== 2) return;
+    const el = document.getElementById(driverFocusKey);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus({ preventScroll: true });
+    }
+    setDriverFocusKey(null);
+  }, [driverFocusKey, bookingStep]);
+
+  // Update one field of one driver. If that field is already showing an
+  // error, it is re-checked against the new value — the message clears as
+  // soon as the value is fixed (or changes to the new reason).
+  const updateDriverField = (driverId, patch, field) => {
+    const nextDrivers = newBookingData.additionalDrivers.map(d => (d.id === driverId ? { ...d, ...patch } : d));
+    setNewBookingData({ ...newBookingData, additionalDrivers: nextDrivers });
+    const key = driverErrorKey(driverId, field);
+    if (fieldErrors[key]) {
+      const msg = driverFieldError(nextDrivers.find(d => d.id === driverId), field);
+      setFieldErrors(prev => {
+        const next = { ...prev };
+        if (msg) next[key] = msg; else delete next[key];
+        return next;
+      });
+    }
+  };
+
+  // On leaving a field that has something typed in it, show its error right
+  // away. Empty fields are reported on Next, so tabbing through a new driver
+  // doesn't flag every box at once.
+  const checkDriverFieldOnBlur = (driver, field) => {
+    if (!String(driver[field] || "").trim()) return;
+    const msg = driverFieldError(driver, field);
+    const key = driverErrorKey(driver.id, field);
+    setFieldErrors(prev => {
+      const next = { ...prev };
+      if (msg) next[key] = msg; else delete next[key];
+      return next;
+    });
+  };
+
+  const removeDriver = (driverId) => {
+    const remaining = newBookingData.additionalDrivers.filter(d => d.id !== driverId);
+    setNewBookingData({
+      ...newBookingData,
+      additionalDrivers: remaining,
+      // No drivers left — clear the charge too, since the field itself
+      // disappears in Step 3.
+      additionalDriverCharge: remaining.length === 0 ? "" : newBookingData.additionalDriverCharge,
+    });
+    // The removed driver's errors go with it.
+    setFieldErrors(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => !k.startsWith(`driver_${driverId}_`))));
   };
 
   const validateStep2 = () => {
@@ -1077,6 +1173,8 @@ export default function FleetOpzApp() {
       const conflict = fleetData.checkBookingConflict(newBookingData.plate, newBookingData.start, newBookingData.end, editingBookingId);
       if (conflict) errors.conflict = "conflict";
     }
+    // The Additional Drivers section is on this step.
+    Object.assign(errors, validateAdditionalDrivers());
     return errors;
   };
 
@@ -1239,8 +1337,14 @@ export default function FleetOpzApp() {
   // Step 2 → Step 3.
   const handleBookingStep2Next = () => {
     const errors = validateStep2();
-    setFieldErrors(prev => ({ ...prev, plate: undefined, dates: undefined, returnTime: undefined, pickup: undefined, drop: undefined, rate: undefined, conflict: undefined, ...errors }));
-    if (Object.keys(errors).length) return;
+    setFieldErrors(prev => ({ ...withoutDriverErrors(prev), plate: undefined, dates: undefined, returnTime: undefined, pickup: undefined, drop: undefined, rate: undefined, conflict: undefined, ...errors }));
+    if (Object.keys(errors).length) {
+      // Bring the first invalid driver field into view (the section sits
+      // below the dates and locations, often off screen).
+      const key = firstDriverErrorKey(errors);
+      if (key) setDriverFocusKey(key);
+      return;
+    }
     setBookingStep(3);
   };
 
@@ -1847,9 +1951,13 @@ export default function FleetOpzApp() {
     const stepErrors = [validateStep1(), validateStep2(), validateStep3(), validateStep4(), validateStep5()];
     const firstBadStep = stepErrors.findIndex(errs => Object.keys(errs).length > 0);
     if (firstBadStep !== -1) {
-      setFieldErrors(prev => ({ ...prev, ...stepErrors[0], ...stepErrors[1], ...stepErrors[2], ...stepErrors[3], ...stepErrors[4] }));
+      // Nothing entered is cleared — only the error messages are refreshed.
+      setFieldErrors(prev => ({ ...withoutDriverErrors(prev), ...stepErrors[0], ...stepErrors[1], ...stepErrors[2], ...stepErrors[3], ...stepErrors[4] }));
       if (stepErrors[0].contact) setContactError(stepErrors[0].contact); else setContactError("");
       setBookingStep(firstBadStep + 1);
+      // Driver problems are on Step 2 — scroll to the first invalid field there.
+      const driverKey = firstBadStep === 1 ? firstDriverErrorKey(stepErrors[1]) : null;
+      if (driverKey) setDriverFocusKey(driverKey);
       return;
     }
 
@@ -2918,16 +3026,7 @@ export default function FleetOpzApp() {
                           <div style={{ fontSize: 11.5, fontWeight: 700, color: C.textSec }}>Driver {idx + 1}</div>
                           <button
                             type="button"
-                            onClick={() => {
-                              const remaining = newBookingData.additionalDrivers.filter(d => d.id !== driver.id);
-                              setNewBookingData({
-                                ...newBookingData,
-                                additionalDrivers: remaining,
-                                // No drivers left — clear the charge too, since
-                                // the field itself disappears below.
-                                additionalDriverCharge: remaining.length === 0 ? "" : newBookingData.additionalDriverCharge,
-                              });
-                            }}
+                            onClick={() => removeDriver(driver.id)}
                             style={{ fontSize: 10.5, fontWeight: 600, color: C.red, background: "none", border: "none", cursor: "pointer" }}
                           >
                             Remove
@@ -2935,65 +3034,53 @@ export default function FleetOpzApp() {
                         </div>
                         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
                           <div>
-                            <label style={bookingFieldLabelStyle}>Name</label>
+                            <label style={bookingFieldLabelStyle}>Name <span style={{ color: C.red }}>*</span></label>
                             <input
+                              id={driverErrorKey(driver.id, "name")}
                               type="text"
                               value={driver.name}
-                              onChange={(e) => {
-                                clearFieldError(`driver_${driver.id}_name`);
-                                setNewBookingData({
-                                  ...newBookingData,
-                                  additionalDrivers: newBookingData.additionalDrivers.map(d => d.id === driver.id ? { ...d, name: e.target.value } : d),
-                                });
-                              }}
+                              onChange={(e) => updateDriverField(driver.id, { name: e.target.value }, "name")}
+                              onBlur={() => checkDriverFieldOnBlur(driver, "name")}
                               placeholder="Driver's full name"
-                              style={bookingFieldInputStyle(false, !!fieldErrors[`driver_${driver.id}_name`])}
+                              style={bookingFieldInputStyle(false, !!fieldErrors[driverErrorKey(driver.id, "name")])}
                             />
-                            <FieldErr msg={fieldErrors[`driver_${driver.id}_name`]} />
+                            <FieldErr msg={fieldErrors[driverErrorKey(driver.id, "name")]} />
                           </div>
                           <div>
-                            <label style={bookingFieldLabelStyle}>Driving License No.</label>
+                            <label style={bookingFieldLabelStyle}>Driving License No. <span style={{ color: C.red }}>*</span></label>
                             <input
+                              id={driverErrorKey(driver.id, "license")}
                               type="text"
                               value={driver.license}
-                              onChange={(e) => {
-                                clearFieldError(`driver_${driver.id}_license`);
-                                setNewBookingData({
-                                  ...newBookingData,
-                                  additionalDrivers: newBookingData.additionalDrivers.map(d => d.id === driver.id ? { ...d, license: e.target.value.toUpperCase() } : d),
-                                });
-                              }}
-                              placeholder="S1234567A"
-                              style={bookingFieldInputStyle(false, !!fieldErrors[`driver_${driver.id}_license`])}
+                              onChange={(e) => updateDriverField(driver.id, { license: e.target.value.toUpperCase() }, "license")}
+                              onBlur={() => checkDriverFieldOnBlur(driver, "license")}
+                              placeholder="Same format as IC, e.g. S1234567A"
+                              style={bookingFieldInputStyle(false, !!fieldErrors[driverErrorKey(driver.id, "license")])}
                             />
-                            <FieldErr msg={fieldErrors[`driver_${driver.id}_license`]} />
+                            <FieldErr msg={fieldErrors[driverErrorKey(driver.id, "license")]} />
                           </div>
                           <div>
-                            <label style={bookingFieldLabelStyle}>License Expiry Date</label>
+                            <label style={bookingFieldLabelStyle}>License Expiry Date <span style={{ color: C.red }}>*</span></label>
                             <input
+                              id={driverErrorKey(driver.id, "licenseExpiry")}
                               type="date"
                               value={driver.licenseExpiry}
-                              onChange={(e) => {
-                                clearFieldError(`driver_${driver.id}_licenseExpiry`);
-                                setNewBookingData({
-                                  ...newBookingData,
-                                  additionalDrivers: newBookingData.additionalDrivers.map(d => d.id === driver.id ? { ...d, licenseExpiry: e.target.value } : d),
-                                });
-                              }}
+                              onChange={(e) => updateDriverField(driver.id, { licenseExpiry: e.target.value }, "licenseExpiry")}
+                              onBlur={() => checkDriverFieldOnBlur(driver, "licenseExpiry")}
                               min={DATE_MIN} max={DATE_MAX}
-                              style={bookingFieldInputStyle(false, !!fieldErrors[`driver_${driver.id}_licenseExpiry`])}
+                              style={bookingFieldInputStyle(false, !!fieldErrors[driverErrorKey(driver.id, "licenseExpiry")])}
                             />
-                            <FieldErr msg={fieldErrors[`driver_${driver.id}_licenseExpiry`]} />
+                            <FieldErr msg={fieldErrors[driverErrorKey(driver.id, "licenseExpiry")]} />
                           </div>
                           <div>
-                            <label style={bookingFieldLabelStyle}>Contact Number</label>
+                            <label style={bookingFieldLabelStyle}>Contact Number <span style={{ color: C.red }}>*</span></label>
                             {(() => {
                               // Same country-code dropdown + local-digits input as the
                               // Customer Contact Number (Step 1) — each driver keeps its
                               // own code (defaulted from the customer's) and can change it.
                               const dCode = driver.contactCountryCode || "+65";
                               const reqDigits = contactDigitsRequired(dCode);
-                              const driverContactErr = fieldErrors[`driver_${driver.id}_contact`];
+                              const driverContactErr = fieldErrors[driverErrorKey(driver.id, "contact")];
                               const badLen = !!driverContactErr || !!(driver.contact.trim() && driver.contact.length !== reqDigits);
                               return (
                                 <>
@@ -3003,11 +3090,8 @@ export default function FleetOpzApp() {
                                       onChange={(e) => {
                                         const newCode = e.target.value;
                                         const clamped = (driver.contact || "").slice(0, contactDigitsRequired(newCode));
-                                        clearFieldError(`driver_${driver.id}_contact`);
-                                        setNewBookingData({
-                                          ...newBookingData,
-                                          additionalDrivers: newBookingData.additionalDrivers.map(d => d.id === driver.id ? { ...d, contactCountryCode: newCode, contact: clamped } : d),
-                                        });
+                                        // Re-checked against the new country's digit count.
+                                        updateDriverField(driver.id, { contactCountryCode: newCode, contact: clamped }, "contact");
                                       }}
                                       style={{ ...bookingFieldInputStyle(false), width: 96, flex: "0 0 auto", cursor: "pointer" }}
                                     >
@@ -3016,16 +3100,14 @@ export default function FleetOpzApp() {
                                       ))}
                                     </select>
                                     <input
+                                      id={driverErrorKey(driver.id, "contact")}
                                       type="text"
                                       value={driver.contact}
                                       onChange={(e) => {
                                         const v = e.target.value.replace(/\D/g, "").slice(0, reqDigits);
-                                        clearFieldError(`driver_${driver.id}_contact`);
-                                        setNewBookingData({
-                                          ...newBookingData,
-                                          additionalDrivers: newBookingData.additionalDrivers.map(d => d.id === driver.id ? { ...d, contact: v } : d),
-                                        });
+                                        updateDriverField(driver.id, { contact: v }, "contact");
                                       }}
+                                      onBlur={() => checkDriverFieldOnBlur(driver, "contact")}
                                       placeholder={`${reqDigits}-digit number`}
                                       style={{ ...bookingFieldInputStyle(false, badLen), flex: 1 }}
                                     />
