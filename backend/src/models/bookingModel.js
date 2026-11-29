@@ -244,12 +244,42 @@ async function getById(id, client = db, { forUpdate = false } = {}) {
   return toBooking(rows[0]);
 }
 
+// ── Customer IC / Driving Licence (same rules as New Booking Step 1) ────────
+// Mirrors validateStep1 in frontend/src/FleetOpzApp.jsx, so the API can't be
+// used to get round the screen:
+//   • neither the IC nor the licence may be on the Restricted Licences list —
+//     whichever field the number is in;
+//   • a Local (Singapore) customer's licence number is their NRIC/FIN, so the
+//     two must match. Foreigners (foreign licence / international permit) and
+//     records with no Customer Type (e.g. imported history) aren't held to it.
+// Compared on letters and digits only, ignoring case, spaces and separators.
+const normId = (v) => String(v ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+
+async function checkCustomerIds(client, b) {
+  const ic = normId(b.ic);
+  const lic = normId(b.license);
+  if (b.customerType === "Local" && ic && lic && ic !== lic) {
+    throw badRequest("For a Local customer, the Driving License Number must be the same as the IC Number (a Singapore licence number is the NRIC/FIN).");
+  }
+  const keys = [ic, lic].filter(Boolean);
+  if (!keys.length) return;
+  const { rows } = await client.query("SELECT license_number FROM restricted_licenses");
+  if (rows.some((r) => keys.includes(normId(r.license_number)))) {
+    throw badRequest("This IC / driving license number has an active criminal case. Booking cannot be created.");
+  }
+}
+
+const CUSTOMER_ID_FIELDS = ["ic", "license", "customerType"];
+
 async function create(b) {
   validateMileage(b);
   validateStaffToCustomerKm(b);
   validateOdometerBounds(b);
   const { details } = split(b);
   return db.withTransaction(async (client) => {
+    // Historical records (already completed or cancelled, e.g. the old-booking
+    // import) are stored as they happened.
+    if (!b.cancelled && !b.forceCompleted) await checkCustomerIds(client, b);
     if (!b.cancelled) {
       await lockCars(client, [b.plate]);
       const [from, to] = currentCarWindow(b);
@@ -371,6 +401,14 @@ async function update(id, updates) {
     // only sends customerReturnMileage is still floored against
     // startingMileage/staffToCustomerKm captured at handover, already on file.
     validateMileage(merged);
+    // IC / licence rules only when this save changes them — an edit that leaves
+    // an older record's numbers as they were is never refused for them.
+    // A record with no Customer Type counts as Local — the Edit form fills it in
+    // that way, which isn't a change made by the user.
+    const idValue = (f, v) => (f === "customerType" ? String(v || "Local") : normId(v));
+    if (CUSTOMER_ID_FIELDS.some((f) => patch[f] !== undefined && idValue(f, patch[f]) !== idValue(f, current[f]))) {
+      await checkCustomerIds(client, merged);
+    }
 
     // Re-check availability only when this save moves the car or the dates
     // (or un-cancels) — an unrelated edit must never fail on an old clash.

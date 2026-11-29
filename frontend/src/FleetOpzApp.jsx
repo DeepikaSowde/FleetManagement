@@ -827,11 +827,15 @@ export default function FleetOpzApp() {
   const handleICInputChange = (e) => {
     let v = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (v.length > 15) v = v.slice(0, 15);
-    // IC Number and Driving License Number are the same value, so mirror the IC
-    // straight into the license field as it's typed. The license field stays
-    // editable in case a record ever needs to differ, but by default they match.
+    // IC Number and Driving License Number are the same value for a Local
+    // (Singapore) customer, so mirror the IC into the license field as it's
+    // typed — but only while the license is still empty or tracking the IC. A
+    // license typed separately (e.g. a Foreigner's foreign licence) is kept.
     clearFieldError("license");
-    setNewBookingData(prev => ({ ...prev, ic: v, license: v }));
+    setNewBookingData(prev => {
+      const tracking = !prev.license || normalizeLicense(prev.license) === normalizeLicense(prev.ic);
+      return { ...prev, ic: v, ...(tracking ? { license: v } : {}) };
+    });
   };
 
   // IC Number → check booking history for an existing customer once the
@@ -893,7 +897,36 @@ export default function FleetOpzApp() {
   // Strips ALL whitespace (leading, trailing, and internal) before comparing
   // against the Restricted Licences list — "ABC 123" and "ABC123" must match
   // the same restricted entry, not slip past it as two different strings.
-  const normalizeLicense = (v) => (v || "").replace(/\s+/g, "").toUpperCase();
+  // Hyphens, dots and other separators are stripped too, so a restricted entry
+  // saved as "S1234567-A" still matches the IC field (which only keeps A-Z/0-9).
+  const normalizeLicense = (v) => (v || "").replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+
+  const findRestrictedLicense = (v) => {
+    const key = normalizeLicense(v);
+    return key ? restrictedLicenses.find(r => normalizeLicense(r.licenseNumber) === key) : undefined;
+  };
+  const RESTRICTED_LICENSE_ERROR = "This driving license has an active criminal case. Booking cannot be created.";
+  const RESTRICTED_IC_ERROR = "This IC number is on the Restricted Licences list (active criminal case). Booking cannot be created.";
+
+  // Singapore rule: a Singapore driving licence number IS the holder's NRIC/FIN,
+  // so for a Local customer the two must be the same number. Foreigners usually
+  // drive on a foreign licence or international permit, whose number differs
+  // from their passport/FIN, so they are not held to this.
+  // When editing or extending, an existing booking whose IC, licence and
+  // Customer Type are all unchanged is left alone, so older records stay editable.
+  const LOCAL_LICENSE_MISMATCH_ERROR = "For a Local customer, the Driving License Number must be the same as the IC Number (a Singapore licence number is the NRIC/FIN).";
+  const localLicenseMismatch = () => {
+    if (newBookingData.customerType !== "Local") return false;
+    const ic = normalizeLicense(newBookingData.ic);
+    const lic = normalizeLicense(newBookingData.license);
+    if (!ic || !lic || ic === lic) return false;
+    const original = editingBookingId ? fleetData.bookings.find(b => b.id === editingBookingId) : null;
+    if (original
+      && normalizeLicense(original.ic) === ic
+      && normalizeLicense(original.license) === lic
+      && (original.customerType || "Local") === newBookingData.customerType) return false;
+    return true;
+  };
 
   const validateStep1 = () => {
     const errors = {};
@@ -901,6 +934,9 @@ export default function FleetOpzApp() {
     else if (!isValidPersonName(newBookingData.customer)) errors.customer = NAME_ERROR;
     if (!isValidEmiratesIdOrPassport(newBookingData.ic)) {
       errors.ic = "Enter a valid Emirates ID (15 digits, e.g. 784-1990-1234567-1) or a passport number (6-9 characters)";
+    } else if (findRestrictedLicense(newBookingData.ic)) {
+      // A restricted number must be caught whichever field it is typed into.
+      errors.ic = RESTRICTED_IC_ERROR;
     }
     {
       const requiredDigits = contactDigitsRequired(newBookingData.contactCountryCode);
@@ -915,11 +951,10 @@ export default function FleetOpzApp() {
       // whenever the IC is (Emirates ID / passport format) — not the stricter
       // Singapore driving-licence pattern, which would reject valid IC numbers.
       errors.license = "Enter a valid Driving License Number (same as the IC Number)";
-    } else {
-      const restrictedMatch = restrictedLicenses.find(
-        r => normalizeLicense(r.licenseNumber) === normalizeLicense(newBookingData.license)
-      );
-      if (restrictedMatch) errors.license = "This driving license has an active criminal case. Booking cannot be created.";
+    } else if (findRestrictedLicense(newBookingData.license)) {
+      errors.license = RESTRICTED_LICENSE_ERROR;
+    } else if (localLicenseMismatch()) {
+      errors.license = LOCAL_LICENSE_MISMATCH_ERROR;
     }
     // Age is mandatory and must be a realistic adult driver age: 18-100
     // inclusive. The upper bound also catches an excessively long typed
@@ -2419,14 +2454,14 @@ export default function FleetOpzApp() {
                       onChange={(e) => { clearFieldError("ic"); handleICInputChange(e); }}
                       onBlur={handleICBlur}
                       placeholder=" S8901234A"
-                      style={bookingFieldInputStyle(false, !!fieldErrors.ic)}
+                      style={bookingFieldInputStyle(false, !!fieldErrors.ic || !!findRestrictedLicense(newBookingData.ic))}
                     />
                     {matchedCustomer && (
                       <div style={{ fontSize: 10.5, color: C.teal, marginTop: 5, fontWeight: 600 }}>
                         ✓ Existing customer found — details auto-filled below and stay editable, so you can update anything before continuing.
                       </div>
                     )}
-                    <FieldErr msg={fieldErrors.ic} />
+                    <FieldErr msg={fieldErrors.ic || (findRestrictedLicense(newBookingData.ic) ? RESTRICTED_IC_ERROR : "")} />
                   </div>
                   <div>
                     <label style={bookingFieldLabelStyle}>Customer Name <span style={{ color: C.red }}>*</span></label>
@@ -2521,7 +2556,11 @@ export default function FleetOpzApp() {
                         value={newBookingData.license}
                         onChange={(e) => { clearFieldError("license"); setNewBookingData({ ...newBookingData, license: e.target.value.toUpperCase() }); }}
                         placeholder="Same as IC Number"
-                        style={bookingFieldInputStyle(false, !!(newBookingData.license.trim() && !isValidEmiratesIdOrPassport(newBookingData.license)) || (!newBookingData.license.trim() && !!fieldErrors.license))}
+                        style={bookingFieldInputStyle(false,
+                          !!(newBookingData.license.trim() && !isValidEmiratesIdOrPassport(newBookingData.license))
+                          || (!newBookingData.license.trim() && !!fieldErrors.license)
+                          || !!findRestrictedLicense(newBookingData.license)
+                          || localLicenseMismatch())}
                       />
                       {!newBookingData.license.trim() && fieldErrors.license ? (
                         <FieldErr msg={fieldErrors.license} />
@@ -2529,13 +2568,15 @@ export default function FleetOpzApp() {
                         <div style={{ fontSize: 10.5, color: C.red, marginTop: 5, fontWeight: 600 }}>
                           Enter a valid Driving License Number (same as the IC Number)
                         </div>
-                      ) : newBookingData.license && restrictedLicenses.some(
-                        r => normalizeLicense(r.licenseNumber) === normalizeLicense(newBookingData.license)
-                      ) && (
+                      ) : findRestrictedLicense(newBookingData.license) ? (
                         <div style={{ fontSize: 10.5, color: C.red, marginTop: 5, fontWeight: 600 }}>
-                          This driving license has an active criminal case. Booking cannot be created.
+                          {RESTRICTED_LICENSE_ERROR}
                         </div>
-                      )}
+                      ) : localLicenseMismatch() ? (
+                        <div style={{ fontSize: 10.5, color: C.red, marginTop: 5, fontWeight: 600 }}>
+                          {LOCAL_LICENSE_MISMATCH_ERROR}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
 
