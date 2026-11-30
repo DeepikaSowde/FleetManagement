@@ -1082,12 +1082,20 @@ export default function FleetOpzApp() {
   // Update one field of one driver. If that field is already showing an
   // error, it is re-checked against the new value — the message clears as
   // soon as the value is fixed (or changes to the new reason).
+  // Checked straight away, without waiting for the field to be left:
+  //   • a licence on the Restricted Licences list — shown as it's typed, the
+  //     same as Step 1's Driving License Number;
+  //   • a picked expiry date (a calendar pick is a whole value, never half-typed).
   const updateDriverField = (driverId, patch, field) => {
     const nextDrivers = newBookingData.additionalDrivers.map(d => (d.id === driverId ? { ...d, ...patch } : d));
     setNewBookingData({ ...newBookingData, additionalDrivers: nextDrivers });
     const key = driverErrorKey(driverId, field);
-    if (fieldErrors[key]) {
-      const msg = driverFieldError(nextDrivers.find(d => d.id === driverId), field);
+    const updated = nextDrivers.find(d => d.id === driverId);
+    const checkNow = fieldErrors[key]
+      || (field === "license" && !!findRestrictedLicense(updated.license))
+      || (field === "licenseExpiry" && !!updated.licenseExpiry);
+    if (checkNow) {
+      const msg = driverFieldError(updated, field);
       setFieldErrors(prev => {
         const next = { ...prev };
         if (msg) next[key] = msg; else delete next[key];
