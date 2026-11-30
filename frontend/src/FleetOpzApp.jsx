@@ -87,13 +87,19 @@ const coeInsuranceMessage = (issue) => (/expired$/.test(issue)
   ? `Vehicle cannot be booked because its ${issue}.`
   : `Vehicle cannot be booked: its ${issue}, before this rental ends. Choose an earlier return date or another vehicle.`);
 
-// Current date ("YYYY-MM-DD") and time ("HH:MM") on the user's own clock —
-// the default stamp for a deposit/advance collected in the New Booking
-// wizard. Local date, not toISOString(): that's UTC, which in Singapore is
-// still "yesterday" before 8 AM.
+// Current date ("YYYY-MM-DD") and time ("HH:MM") in Singapore time (SGT,
+// UTC+8) — the default stamp for a deposit/advance collected in the booking
+// wizard. Read in the Asia/Singapore zone whatever the device's own clock zone
+// is, so a PC set to another zone still stamps Singapore time; and never via
+// toISOString() (UTC), which in Singapore is still "yesterday" before 8 AM.
+const SGT_STAMP_FORMAT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Singapore",
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
 const nowStamp = () => {
-  const d = new Date();
-  return { date: d.toLocaleDateString("en-CA"), time: d.toTimeString().slice(0, 5) };
+  const p = Object.fromEntries(SGT_STAMP_FORMAT.formatToParts(new Date()).map(x => [x.type, x.value]));
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
 };
 
 // Contact / Phone Number country codes + validation helpers now live in the
@@ -706,7 +712,7 @@ export default function FleetOpzApp() {
     // (still fully editable) so this money's place in Payment History is
     // accurate even if entered/backdated later.
     amountCollectedDate: nowStamp().date,
-    amountCollectedTime: new Date().toTimeString().slice(0, 5),
+    amountCollectedTime: nowStamp().time,
     // Security Deposit collection (Step 4) — in the deposit-first flow the
     // refundable deposit is what's collected to confirm a booking (the rental
     // amount is collected later, at Vehicle Handover on the pickup day).
@@ -721,7 +727,7 @@ export default function FleetOpzApp() {
     depositCollectedMethod: "Cash",
     depositReference: "",
     depositCollectedDate: nowStamp().date,
-    depositCollectedTime: new Date().toTimeString().slice(0, 5),
+    depositCollectedTime: nowStamp().time,
     // Vehicle Handover fields — captured from Step 5 (Review) while editing
     // an existing booking, not at creation time. startingMileage/fuelLevel
     // are auto-filled (see openEditBookingModal) from the same car's most
@@ -1366,25 +1372,57 @@ export default function FleetOpzApp() {
   };
 
   // The deposit/advance Date & Time default to the moment staff reach the
-  // Payment step — not to whenever the form state happened to be created
-  // (page load, or when the previous booking's wizard was closed), which
-  // left a stale time on screen and on the saved booking. A value staff set
-  // by hand is kept. Not for edits: an existing booking keeps its own record.
+  // Payment step, in Singapore time — not to whenever the form state happened
+  // to be created (page load, or when the previous booking's wizard was
+  // closed), which left a stale time on screen and on the saved booking. A
+  // value staff set by hand is kept. An extension's "Collect Now" payment is
+  // stamped the same way; a plain edit leaves Step 4 read-only, so it's skipped.
   const refreshPaymentStamps = () => {
-    if (editingBookingId) return;
+    if (editingBookingId && !extendMode) return;
     const { date, time } = nowStamp();
     setNewBookingData(prev => ({
       ...prev,
-      ...(paymentStampEditedRef.current.deposit ? {} : { depositCollectedDate: date, depositCollectedTime: time }),
+      ...(paymentStampEditedRef.current.deposit || extendMode ? {} : { depositCollectedDate: date, depositCollectedTime: time }),
       ...(paymentStampEditedRef.current.advance ? {} : { amountCollectedDate: date, amountCollectedTime: time }),
     }));
   };
+
+  // Re-stamp every time Step 4 opens, however it was reached — Next from
+  // Step 3, Back from Step 5, or a final-submit jump back to Step 4.
+  useEffect(() => {
+    if (showNewBooking && bookingStep === 4) refreshPaymentStamps();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookingStep, showNewBooking]);
+
+  // Step 4's errors, in on-screen order: the Security Deposit fields, then the
+  // optional "collect rent now" section. Each key is also its input's DOM id
+  // (prefixed "pay-"), so Next can bring the first one into view.
+  const STEP4_ERROR_ORDER = ["depositReference", "depositDateTime", "amountCollected", "amountCollectedDateTime", "referenceCode"];
+  const RENT_NOW_ERRORS = ["amountCollected", "amountCollectedDateTime", "referenceCode"];
+  // The "also collect rent now" section folds away; it is opened whenever one
+  // of its own fields has an error, so that error is never hidden inside it.
+  const [rentNowOpen, setRentNowOpen] = useState(false);
+  const [paymentFocusId, setPaymentFocusId] = useState(null);
+  useEffect(() => {
+    if (!paymentFocusId || bookingStep !== 4) return;
+    const el = document.getElementById(paymentFocusId);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.focus({ preventScroll: true });
+    }
+    setPaymentFocusId(null);
+  }, [paymentFocusId, bookingStep, rentNowOpen]);
 
   // Step 4 → Step 5.
   const handleBookingStep4Next = () => {
     const errors = validateStep4();
     setFieldErrors(prev => ({ ...prev, amountCollected: undefined, amountCollectedDateTime: undefined, depositDateTime: undefined, referenceCode: undefined, depositReference: undefined, ...errors }));
-    if (Object.keys(errors).length) return;
+    if (Object.keys(errors).length) {
+      if (RENT_NOW_ERRORS.some(k => errors[k])) setRentNowOpen(true);
+      const first = STEP4_ERROR_ORDER.find(k => errors[k]);
+      if (first) setPaymentFocusId(`pay-${first}`);
+      return;
+    }
     setBookingStep(5);
   };
 
@@ -1398,6 +1436,7 @@ export default function FleetOpzApp() {
   const openNewBookingModal = () => {
     rentalPrefillEditedRef.current = false;
     paymentStampEditedRef.current = { deposit: false, advance: false };
+    setRentNowOpen(false);
     setBookingStep(1);
     setShowNewBooking(true);
   };
@@ -1407,6 +1446,7 @@ export default function FleetOpzApp() {
   const openBookingForCar = (plate, start, end) => {
     rentalPrefillEditedRef.current = false;
     paymentStampEditedRef.current = { deposit: false, advance: false };
+    setRentNowOpen(false);
     setEditingBookingId(null);
     // Prefill the Daily Rate from the car's target rate, exactly as the Car
     // (Plate) dropdown does — otherwise arriving here from Car Availability
@@ -1506,7 +1546,7 @@ export default function FleetOpzApp() {
       paymentMethod: "Cash",
       referenceCode: "",
       amountCollectedDate: nowStamp().date,
-      amountCollectedTime: new Date().toTimeString().slice(0, 5),
+      amountCollectedTime: nowStamp().time,
       // Deposit collection isn't edited here (Step 4 is read-only while editing);
       // seeded from defaults and excluded from the update in handleSubmitBooking.
       depositCollected: true,
@@ -1514,13 +1554,17 @@ export default function FleetOpzApp() {
       depositCollectedMethod: "Cash",
       depositReference: "",
       depositCollectedDate: nowStamp().date,
-      depositCollectedTime: new Date().toTimeString().slice(0, 5),
+      depositCollectedTime: nowStamp().time,
       startingMileage: booking.startingMileage || previous?.mileage || "",
       staffToCustomerKm: booking.staffToCustomerKm ?? "",
       fuelLevel: booking.fuelLevel || previous?.fuel || "",
       vehicleCondition: booking.vehicleCondition || "",
     });
     setMatchedCustomer(null);
+    // A fresh form: no payment time has been set by hand yet (same as the
+    // New Booking and Car Availability openers).
+    paymentStampEditedRef.current = { deposit: false, advance: false };
+    setRentNowOpen(false);
     setBookingStep(1);
     setContactError("");
     setExtendMode(false);
@@ -1556,7 +1600,7 @@ export default function FleetOpzApp() {
     setShowNewBooking(false);
     setBookingStep(1);
     setEditingBookingId(null);
-    setNewBookingData({ plate: "", customer: "", ic: "", contact: "", passport: "", address: "", customerType: "Local", age: "", drivingExperience: "", start: "", end: "", pickupDate: "", pickupTime: "", returnDate: "", returnTime: "", pickup: "", drop: "", rate: "", rentalAmount: "", deductible: "", vatRate: "", deliveryCharge: "", collectionCharge: "", additionalDriverCharge: "", otherCharges: "", charges: [], additionalDrivers: [], license: "", licenseExpiry: "", attachments: [], comments: "", amountCollected: "0", paymentMethod: "Cash", referenceCode: "", amountCollectedDate: nowStamp().date, amountCollectedTime: new Date().toTimeString().slice(0, 5), depositCollected: true, depositCollectedMethod: "Cash", depositReference: "", depositCollectedDate: nowStamp().date, depositCollectedTime: new Date().toTimeString().slice(0, 5), startingMileage: "", staffToCustomerKm: "", fuelLevel: "", vehicleCondition: "", mileageIn: "", customerReturnMileage: "", fuelIn: "Full" });
+    setNewBookingData({ plate: "", customer: "", ic: "", contact: "", passport: "", address: "", customerType: "Local", age: "", drivingExperience: "", start: "", end: "", pickupDate: "", pickupTime: "", returnDate: "", returnTime: "", pickup: "", drop: "", rate: "", rentalAmount: "", deductible: "", vatRate: "", deliveryCharge: "", collectionCharge: "", additionalDriverCharge: "", otherCharges: "", charges: [], additionalDrivers: [], license: "", licenseExpiry: "", attachments: [], comments: "", amountCollected: "0", paymentMethod: "Cash", referenceCode: "", amountCollectedDate: nowStamp().date, amountCollectedTime: nowStamp().time, depositCollected: true, depositCollectedMethod: "Cash", depositReference: "", depositCollectedDate: nowStamp().date, depositCollectedTime: nowStamp().time, startingMileage: "", staffToCustomerKm: "", fuelLevel: "", vehicleCondition: "", mileageIn: "", customerReturnMileage: "", fuelIn: "Full" });
     setAttachmentError("");
     setContactError("");
     setMatchedCustomer(null);
@@ -1966,6 +2010,13 @@ export default function FleetOpzApp() {
       // Driver problems are on Step 2 — scroll to the first invalid field there.
       const driverKey = firstBadStep === 1 ? firstDriverErrorKey(stepErrors[1]) : null;
       if (driverKey) setDriverFocusKey(driverKey);
+      // Payment problems: open the rent-now section if it holds one, and
+      // scroll to the first invalid payment field.
+      if (firstBadStep === 3) {
+        if (RENT_NOW_ERRORS.some(k => stepErrors[3][k])) setRentNowOpen(true);
+        const first = STEP4_ERROR_ORDER.find(k => stepErrors[3][k]);
+        if (first) setPaymentFocusId(`pay-${first}`);
+      }
       return;
     }
 
@@ -3510,7 +3561,11 @@ export default function FleetOpzApp() {
                             <label style={bookingFieldLabelStyle}>Deposit Method</label>
                             <select
                               value={newBookingData.depositCollectedMethod}
-                              onChange={(e) => setNewBookingData({ ...newBookingData, depositCollectedMethod: e.target.value })}
+                              onChange={(e) => {
+                                // A new method has its own reference rule (none for Cash).
+                                clearFieldError("depositReference");
+                                setNewBookingData({ ...newBookingData, depositCollectedMethod: e.target.value });
+                              }}
                               style={bookingFieldInputStyle(false)}
                             >
                               {TRANSACTION_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
@@ -3519,6 +3574,7 @@ export default function FleetOpzApp() {
                           <div>
                             <label style={bookingFieldLabelStyle}>{REFERENCE_LABEL}{referenceRequired(newBookingData.depositCollectedMethod) ? " *" : ""}</label>
                             <input
+                              id="pay-depositReference"
                               type="text"
                               value={newBookingData.depositReference}
                               onChange={(e) => { clearFieldError("depositReference"); setNewBookingData({ ...newBookingData, depositReference: e.target.value }); }}
@@ -3526,16 +3582,19 @@ export default function FleetOpzApp() {
                               maxLength={referenceMaxLength(newBookingData.depositCollectedMethod)}
                               style={bookingFieldInputStyle(false, !!fieldErrors.depositReference)}
                             />
-                            <FieldErr msg={fieldErrors.depositReference} />
+                            {fieldErrors.depositReference
+                              ? <FieldErr msg={fieldErrors.depositReference} />
+                              : <PaymentRefError method={newBookingData.depositCollectedMethod} value={newBookingData.depositReference} />}
                           </div>
                           <div>
                             <label style={bookingFieldLabelStyle}>Deposit Date</label>
                             <input
+                              id="pay-depositDateTime"
                               type="date"
                               value={newBookingData.depositCollectedDate}
-                              onChange={(e) => { paymentStampEditedRef.current.deposit = true; setNewBookingData({ ...newBookingData, depositCollectedDate: e.target.value }); }}
+                              onChange={(e) => { paymentStampEditedRef.current.deposit = true; clearFieldError("depositDateTime"); setNewBookingData({ ...newBookingData, depositCollectedDate: e.target.value }); }}
                               min={DATE_MIN} max={DATE_MAX}
-                              style={bookingFieldInputStyle(false)}
+                              style={bookingFieldInputStyle(false, !!fieldErrors.depositDateTime && !newBookingData.depositCollectedDate)}
                             />
                           </div>
                           <div>
@@ -3543,15 +3602,18 @@ export default function FleetOpzApp() {
                             <input
                               type="time"
                               value={newBookingData.depositCollectedTime}
-                              onChange={(e) => { paymentStampEditedRef.current.deposit = true; setNewBookingData({ ...newBookingData, depositCollectedTime: e.target.value }); }}
-                              style={bookingFieldInputStyle(false)}
+                              onChange={(e) => { paymentStampEditedRef.current.deposit = true; clearFieldError("depositDateTime"); setNewBookingData({ ...newBookingData, depositCollectedTime: e.target.value }); }}
+                              style={bookingFieldInputStyle(false, !!fieldErrors.depositDateTime && !newBookingData.depositCollectedTime)}
                             />
                           </div>
+                          {fieldErrors.depositDateTime && (
+                            <div style={{ gridColumn: "1 / -1", marginTop: -6 }}><FieldErr msg={fieldErrors.depositDateTime} /></div>
+                          )}
                         </div>
 
                       {/* Optional: collect rent now — e.g. same-day or backdated
                           rentals. The normal flow collects rent at pickup. */}
-                      <details style={{ marginTop: 4 }}>
+                      <details style={{ marginTop: 4 }} open={rentNowOpen} onToggle={(e) => setRentNowOpen(e.currentTarget.open)}>
                         <summary style={{ fontSize: 12, color: C.textSec, cursor: "pointer", userSelect: "none" }}>
                           Optional: also collect rent now (same-day / backdated rentals)
                         </summary>
@@ -3560,23 +3622,32 @@ export default function FleetOpzApp() {
                             <div>
                               <label style={bookingFieldLabelStyle}>Rent Collected Now</label>
                               <input
+                                id="pay-amountCollected"
                                 type="number"
                                 min="0"
                                 value={newBookingData.amountCollected}
                                 onChange={(e) => {
                                   const v = e.target.value;
                                   if (v !== "" && Number(v) < 0) return;
+                                  // Amount 0 needs no reference or time, so their errors go too.
+                                  clearFieldError("amountCollected");
+                                  if (!(Number(v) > 0)) { clearFieldError("referenceCode"); clearFieldError("amountCollectedDateTime"); }
                                   setNewBookingData({ ...newBookingData, amountCollected: v });
                                 }}
                                 placeholder="0"
-                                style={bookingFieldInputStyle(false)}
+                                style={bookingFieldInputStyle(false, !!fieldErrors.amountCollected)}
                               />
+                              <FieldErr msg={fieldErrors.amountCollected} />
                             </div>
                             <div>
                               <label style={bookingFieldLabelStyle}>Payment Method</label>
                               <select
                                 value={newBookingData.paymentMethod}
-                                onChange={(e) => setNewBookingData({ ...newBookingData, paymentMethod: e.target.value })}
+                                onChange={(e) => {
+                                  // A new method has its own reference rule (none for Cash).
+                                  clearFieldError("referenceCode");
+                                  setNewBookingData({ ...newBookingData, paymentMethod: e.target.value });
+                                }}
                                 style={bookingFieldInputStyle(false)}
                               >
                                 {TRANSACTION_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
@@ -3585,11 +3656,12 @@ export default function FleetOpzApp() {
                             <div>
                               <label style={bookingFieldLabelStyle}>Payment Date</label>
                               <input
+                                id="pay-amountCollectedDateTime"
                                 type="date"
                                 value={newBookingData.amountCollectedDate}
-                                onChange={(e) => { paymentStampEditedRef.current.advance = true; setNewBookingData({ ...newBookingData, amountCollectedDate: e.target.value }); }}
+                                onChange={(e) => { paymentStampEditedRef.current.advance = true; clearFieldError("amountCollectedDateTime"); setNewBookingData({ ...newBookingData, amountCollectedDate: e.target.value }); }}
                                 min={DATE_MIN} max={DATE_MAX}
-                                style={bookingFieldInputStyle(false)}
+                                style={bookingFieldInputStyle(false, !!fieldErrors.amountCollectedDateTime && !newBookingData.amountCollectedDate)}
                               />
                             </div>
                             <div>
@@ -3597,22 +3669,28 @@ export default function FleetOpzApp() {
                               <input
                                 type="time"
                                 value={newBookingData.amountCollectedTime}
-                                onChange={(e) => { paymentStampEditedRef.current.advance = true; setNewBookingData({ ...newBookingData, amountCollectedTime: e.target.value }); }}
-                                style={bookingFieldInputStyle(false)}
+                                onChange={(e) => { paymentStampEditedRef.current.advance = true; clearFieldError("amountCollectedDateTime"); setNewBookingData({ ...newBookingData, amountCollectedTime: e.target.value }); }}
+                                style={bookingFieldInputStyle(false, !!fieldErrors.amountCollectedDateTime && !newBookingData.amountCollectedTime)}
                               />
                             </div>
+                            {fieldErrors.amountCollectedDateTime && (
+                              <div style={{ gridColumn: "1 / -1", marginTop: -6 }}><FieldErr msg={fieldErrors.amountCollectedDateTime} /></div>
+                            )}
                           </div>
                           <div style={{ marginBottom: 16 }}>
                             <label style={bookingFieldLabelStyle}>{REFERENCE_LABEL}{referenceRequired(newBookingData.paymentMethod) ? " *" : ""}</label>
                             <input
+                              id="pay-referenceCode"
                               type="text"
                               value={newBookingData.referenceCode}
-                              onChange={(e) => setNewBookingData({ ...newBookingData, referenceCode: e.target.value })}
+                              onChange={(e) => { clearFieldError("referenceCode"); setNewBookingData({ ...newBookingData, referenceCode: e.target.value }); }}
                               placeholder={referencePlaceholder(newBookingData.paymentMethod)}
                               maxLength={referenceMaxLength(newBookingData.paymentMethod)}
-                              style={bookingFieldInputStyle(false)}
+                              style={bookingFieldInputStyle(false, !!fieldErrors.referenceCode)}
                             />
-                            <PaymentRefError method={newBookingData.paymentMethod} value={newBookingData.referenceCode} />
+                            {fieldErrors.referenceCode
+                              ? <FieldErr msg={fieldErrors.referenceCode} />
+                              : <PaymentRefError method={newBookingData.paymentMethod} value={newBookingData.referenceCode} />}
                           </div>
                           <div style={{ border: `1px solid ${C.tealFaint}`, borderRadius: 10, padding: "14px 16px", background: C.tealFaint, display: "flex", justifyContent: "space-between" }}>
                             <span style={{ fontSize: 13, fontWeight: 600, color: C.navy }}>Rent balance after this</span>
