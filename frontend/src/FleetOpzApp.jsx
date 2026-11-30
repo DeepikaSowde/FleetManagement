@@ -87,19 +87,17 @@ const coeInsuranceMessage = (issue) => (/expired$/.test(issue)
   ? `Vehicle cannot be booked because its ${issue}.`
   : `Vehicle cannot be booked: its ${issue}, before this rental ends. Choose an earlier return date or another vehicle.`);
 
-// Current date ("YYYY-MM-DD") and time ("HH:MM") in Singapore time (SGT,
-// UTC+8) — the default stamp for a deposit/advance collected in the booking
-// wizard. Read in the Asia/Singapore zone whatever the device's own clock zone
-// is, so a PC set to another zone still stamps Singapore time; and never via
-// toISOString() (UTC), which in Singapore is still "yesterday" before 8 AM.
-const SGT_STAMP_FORMAT = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Asia/Singapore",
-  year: "numeric", month: "2-digit", day: "2-digit",
-  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-});
+// Current date ("YYYY-MM-DD") and time ("HH:MM") on the device's own clock,
+// in its own time zone — the default stamp for a deposit/advance collected in
+// the booking wizard. Built from the local getters, never toISOString() (UTC),
+// which would show the wrong date/time in any zone ahead of or behind UTC.
+const pad2 = (n) => String(n).padStart(2, "0");
 const nowStamp = () => {
-  const p = Object.fromEntries(SGT_STAMP_FORMAT.formatToParts(new Date()).map(x => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+  const d = new Date();
+  return {
+    date: `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`,
+    time: `${pad2(d.getHours())}:${pad2(d.getMinutes())}`,
+  };
 };
 
 // Contact / Phone Number country codes + validation helpers now live in the
@@ -1372,27 +1370,50 @@ export default function FleetOpzApp() {
   };
 
   // The deposit/advance Date & Time default to the moment staff reach the
-  // Payment step, in Singapore time — not to whenever the form state happened
-  // to be created (page load, or when the previous booking's wizard was
-  // closed), which left a stale time on screen and on the saved booking. A
+  // Payment step, on the device's local clock — not to whenever the form state
+  // happened to be created (page load, or when the previous booking's wizard
+  // was closed), which left a stale time on screen and on the saved booking. A
   // value staff set by hand is kept. An extension's "Collect Now" payment is
   // stamped the same way; a plain edit leaves Step 4 read-only, so it's skipped.
   const refreshPaymentStamps = () => {
     if (editingBookingId && !extendMode) return;
     const { date, time } = nowStamp();
-    setNewBookingData(prev => ({
-      ...prev,
-      ...(paymentStampEditedRef.current.deposit || extendMode ? {} : { depositCollectedDate: date, depositCollectedTime: time }),
-      ...(paymentStampEditedRef.current.advance ? {} : { amountCollectedDate: date, amountCollectedTime: time }),
-    }));
+    setNewBookingData(prev => {
+      const deposit = !(paymentStampEditedRef.current.deposit || extendMode);
+      const advance = !paymentStampEditedRef.current.advance;
+      const unchanged =
+        (!deposit || (prev.depositCollectedDate === date && prev.depositCollectedTime === time)) &&
+        (!advance || (prev.amountCollectedDate === date && prev.amountCollectedTime === time));
+      if (unchanged) return prev; // same minute: skip a needless re-render
+      return {
+        ...prev,
+        ...(deposit ? { depositCollectedDate: date, depositCollectedTime: time } : {}),
+        ...(advance ? { amountCollectedDate: date, amountCollectedTime: time } : {}),
+      };
+    });
   };
 
   // Re-stamp every time Step 4 opens, however it was reached — Next from
-  // Step 3, Back from Step 5, or a final-submit jump back to Step 4.
+  // Step 3, Back from Step 5, or a final-submit jump back to Step 4 — and
+  // keep the untouched stamps live while Step 4 stays open, so staff who wait
+  // a few minutes before taking the payment see the current time, not the
+  // moment the step opened. Checked every few seconds (it only re-renders when
+  // the minute changes) and again when the window regains focus, since
+  // browsers slow timers in background tabs.
   useEffect(() => {
-    if (showNewBooking && bookingStep === 4) refreshPaymentStamps();
+    if (!(showNewBooking && bookingStep === 4)) return;
+    refreshPaymentStamps();
+    const timer = setInterval(refreshPaymentStamps, 5000);
+    const onWake = () => { if (document.visibilityState !== "hidden") refreshPaymentStamps(); };
+    window.addEventListener("focus", onWake);
+    document.addEventListener("visibilitychange", onWake);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", onWake);
+      document.removeEventListener("visibilitychange", onWake);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bookingStep, showNewBooking]);
+  }, [bookingStep, showNewBooking, editingBookingId, extendMode]);
 
   // Step 4's errors, in on-screen order: the Security Deposit fields, then the
   // optional "collect rent now" section. Each key is also its input's DOM id
