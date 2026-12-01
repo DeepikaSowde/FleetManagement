@@ -745,6 +745,10 @@ export default function FleetOpzApp() {
   });
   const [attachmentError, setAttachmentError] = useState("");
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  // Bumped each time the booking form is closed. An upload remembers the number
+  // it started under, so a file that finishes after its form was closed is never
+  // added to the next booking's form.
+  const uploadSessionRef = useRef(0);
   // Inline error for the Contact Number field (Step 1) only — deliberately
   // never surfaced via alert() or in the Review & Confirm step, so the
   // indication always stays right next to the field that's actually wrong.
@@ -1634,6 +1638,8 @@ export default function FleetOpzApp() {
     setBookingStep(1);
     setEditingBookingId(null);
     setNewBookingData({ plate: "", customer: "", ic: "", contact: "", passport: "", address: "", customerType: "Local", age: "", drivingExperience: "", start: "", end: "", pickupDate: "", pickupTime: "", returnDate: "", returnTime: "", pickup: "", drop: "", rate: "", rentalAmount: "", deductible: "", vatRate: "", deliveryCharge: "", collectionCharge: "", additionalDriverCharge: "", otherCharges: "", charges: [], additionalDrivers: [], license: "", licenseExpiry: "", attachments: [], comments: "", amountCollected: "0", paymentMethod: "Cash", referenceCode: "", amountCollectedDate: nowStamp().date, amountCollectedTime: nowStamp().time, depositCollected: true, depositCollectedMethod: "Cash", depositReference: "", depositCollectedDate: nowStamp().date, depositCollectedTime: nowStamp().time, startingMileage: "", staffToCustomerKm: "", fuelLevel: "", vehicleCondition: "", mileageIn: "", customerReturnMileage: "", fuelIn: "Full" });
+    uploadSessionRef.current += 1;
+    setUploadingAttachments(false);
     setAttachmentError("");
     setContactError("");
     setMatchedCustomer(null);
@@ -1956,6 +1962,12 @@ export default function FleetOpzApp() {
     }
   };
 
+  // Asks the server to delete an uploaded file; it only does so if no saved
+  // booking uses it. Best-effort: a failed delete never blocks the form.
+  const discardUpload = (att) => {
+    if (attachmentRef(att)) api.del(`/uploads/attachments?ref=${encodeURIComponent(attachmentRef(att))}`).catch(() => {});
+  };
+
   // Multiple files can be selected at once (or the picker used repeatedly to
   // add more) — each accepted file is appended to the existing list rather
   // than replacing it. If any file in the batch fails validation/upload, the
@@ -1968,15 +1980,19 @@ export default function FleetOpzApp() {
 
     setAttachmentError("");
     setUploadingAttachments(true);
+    const session = uploadSessionRef.current;
+    const formClosed = () => session !== uploadSessionRef.current;
     Promise.all(files.map(readAttachmentFile))
       .then((newAttachments) => {
+        // The form these were chosen on is gone — don't hand them to another.
+        if (formClosed()) { newAttachments.forEach(discardUpload); return; }
         setNewBookingData(prev => ({
           ...prev,
           attachments: [...(prev.attachments || []), ...newAttachments],
         }));
       })
-      .catch((message) => setAttachmentError(message))
-      .finally(() => setUploadingAttachments(false));
+      .catch((message) => { if (!formClosed()) setAttachmentError(message); })
+      .finally(() => { if (!formClosed()) setUploadingAttachments(false); });
   };
 
   const removeAttachment = (index) => {
@@ -1985,8 +2001,7 @@ export default function FleetOpzApp() {
       // The server deletes the file now only if no saved booking uses it (one
       // added and removed before saving); a saved file goes when the booking
       // is saved without it, so closing without saving loses nothing.
-      // Best-effort: a failed delete never blocks removing it from the form.
-      if (attachmentRef(att)) api.del(`/uploads/attachments?ref=${encodeURIComponent(attachmentRef(att))}`).catch(() => {});
+      discardUpload(att);
       return { ...prev, attachments: prev.attachments.filter((_, i) => i !== index) };
     });
   };
@@ -2029,6 +2044,11 @@ export default function FleetOpzApp() {
     // edit/extend path (editingBookingId set).
     if (!can("Bookings", editingBookingId ? "edit" : "create")) {
       setWizardNotice(`Your role does not have ${editingBookingId ? "edit" : "create"} access to Bookings.`);
+      return;
+    }
+    // Saving now would leave out the file still on its way up.
+    if (uploadingAttachments) {
+      setWizardNotice("A file is still uploading. Please wait for it to finish, then save.");
       return;
     }
 
@@ -4075,7 +4095,12 @@ export default function FleetOpzApp() {
               <Btn onClick={bookingStep === 1 ? closeNewBookingModal : () => setBookingStep(bookingStep - 1)}>
                 {createdBookingInfo ? "Cancel" : (bookingStep === 1 ? "Cancel" : "← Back")}
               </Btn>
-              {bookingStep === 1 ? (
+              {createdBookingInfo && bookingStep === 5 ? (
+                <Btn primary onClick={handleFinishBookingFlow}>Done</Btn>
+              ) : uploadingAttachments ? (
+                // No moving on or saving until the chosen files have arrived.
+                <Btn primary disabled style={{ opacity: 0.6, cursor: "wait" }}>Uploading file…</Btn>
+              ) : bookingStep === 1 ? (
                 <Btn primary onClick={handleBookingStep1Next}>Next →</Btn>
               ) : bookingStep === 2 ? (
                 <Btn primary onClick={handleBookingStep2Next}>Next →</Btn>
@@ -4083,8 +4108,6 @@ export default function FleetOpzApp() {
                 <Btn primary onClick={handleBookingStep3Next}>Next →</Btn>
               ) : bookingStep === 4 ? (
                 <Btn primary onClick={handleBookingStep4Next}>Next →</Btn>
-              ) : createdBookingInfo ? (
-                <Btn primary onClick={handleFinishBookingFlow}>Done</Btn>
               ) : (
                 <Btn primary onClick={handleNewBookingSubmit}>{editingBookingId ? "Save Changes" : "Confirm & Create Booking"}</Btn>
               )}

@@ -9,6 +9,9 @@ const MAX_ATTACHMENT_SIZE = 2 * 1024 * 1024; // 2MB — frontend auto-shrinks ph
 
 const upload = multer({
   storage: multer.memoryStorage(),
+  // Browsers send file names as UTF-8; the default (latin1) garbles Chinese,
+  // Tamil and accented names.
+  defParamCharset: "utf8",
   limits: { fileSize: MAX_ATTACHMENT_SIZE },
   fileFilter: (req, file, cb) => {
     const ext = file.originalname.includes(".") ? file.originalname.split(".").pop().toLowerCase() : "";
