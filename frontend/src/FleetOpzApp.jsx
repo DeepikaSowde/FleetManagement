@@ -15,6 +15,7 @@ import { CONTACT_COUNTRY_CODES, contactDigitsRequired } from "./contactCodes";
 import { useAuth } from "./context/AuthContext";
 import api from "./services/api";
 import { shrinkImage, MAX_UPLOAD_SIZE } from "./shrinkImage";
+import AttachmentList, { attachmentRef } from "./Attachments";
 
 import AddCarWizard from "./AddCarWizard";
 import { generateRentalAgreementPdf } from "./rentalAgreement";
@@ -1223,6 +1224,17 @@ export default function FleetOpzApp() {
 
   const validateStep4 = () => {
     const errors = {};
+    // Extend: Step 4 only collects the extension rent. A non-cash payment
+    // needs its Transaction ID / Reference Number, checked here so Next (and
+    // a submit jump back) stops on Step 4 with the error under the field,
+    // instead of only failing later on Review & Confirm.
+    if (extendMode) {
+      if ((Number(newBookingData.amountCollected) || 0) > 0) {
+        const refErr = validatePaymentReference(newBookingData.paymentMethod, newBookingData.referenceCode);
+        if (refErr) errors.referenceCode = refErr;
+      }
+      return errors;
+    }
     if (editingBookingId) return errors; // Step 4 is read-only while editing
     const amountCollectedNow = Number(newBookingData.amountCollected) || 0;
     if (amountCollectedNow > bookingTotal) {
@@ -1915,8 +1927,8 @@ export default function FleetOpzApp() {
   const MAX_ATTACHMENT_SIZE = MAX_UPLOAD_SIZE; // 2MB — photos are auto-shrunk to fit
 
   // Validates one file, then uploads it to object storage — resolving to its
-  // attachment record ({ name, type, size, url }, url pointing at the
-  // bucket) or rejecting with the same per-file validation message
+  // attachment record ({ name, type, size, key }, key naming the file in the
+  // private bucket) or rejecting with the same per-file validation message
   // handleAttachmentChange showed before multiple files were supported.
   // Every file is still checked individually against the same type/size
   // rules (nothing loosened for a multi-file selection); the backend
@@ -1937,8 +1949,10 @@ export default function FleetOpzApp() {
     }
     try {
       return await api.upload("/uploads/attachments", file);
-    } catch {
-      throw `Couldn't upload "${original.name}". Please try again.`;
+    } catch (err) {
+      // Say why when the server gave a reason (storage not set up, no access,
+      // file refused); otherwise just ask to retry.
+      throw `Couldn't upload "${original.name}". ${[400, 403, 503].includes(err.status) ? err.message : "Please try again."}`;
     }
   };
 
@@ -1968,9 +1982,11 @@ export default function FleetOpzApp() {
   const removeAttachment = (index) => {
     setNewBookingData(prev => {
       const att = prev.attachments[index];
-      // Best-effort: freeing the bucket object should never block removing
-      // the attachment from the form, so a failed delete is just logged.
-      if (att?.url) api.del(`/uploads/attachments?url=${encodeURIComponent(att.url)}`).catch(() => {});
+      // The server deletes the file now only if no saved booking uses it (one
+      // added and removed before saving); a saved file goes when the booking
+      // is saved without it, so closing without saving loses nothing.
+      // Best-effort: a failed delete never blocks removing it from the form.
+      if (attachmentRef(att)) api.del(`/uploads/attachments?ref=${encodeURIComponent(attachmentRef(att))}`).catch(() => {});
       return { ...prev, attachments: prev.attachments.filter((_, i) => i !== index) };
     });
   };
@@ -3237,27 +3253,8 @@ export default function FleetOpzApp() {
                     )}
 
                     {newBookingData.attachments.length > 0 && (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
-                        {newBookingData.attachments.map((att, idx) => (
-                          <div key={`${att.name}-${idx}`} style={{ display: "flex", alignItems: "center", gap: 10, padding: 8, border: `1px solid ${C.border}`, borderRadius: 8, background: C.bg }}>
-                            {att.type.startsWith("image/") ? (
-                              // att.url is the object-storage link for anything uploaded from
-                              // now on; att.dataUrl is only ever present on attachments saved
-                              // by an older build, before uploads moved to object storage.
-                              <img src={att.url || att.dataUrl} alt="attachment preview" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 6, border: `1px solid ${C.border}` }} />
-                            ) : (
-                              <div style={{ width: 40, height: 40, borderRadius: 6, background: C.tealFaint, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18, flexShrink: 0 }}>📄</div>
-                            )}
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ fontSize: 12, fontWeight: 600, color: C.navy, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{att.name}</div>
-                              <div style={{ fontSize: 10, color: C.textMuted }}>{(att.size / 1024).toFixed(0)} KB</div>
-                            </div>
-                            <button type="button" onClick={() => removeAttachment(idx)}
-                              style={{ background: "none", border: "none", color: C.red, cursor: "pointer", fontSize: 11, fontWeight: 600, flexShrink: 0 }}>
-                              Remove
-                            </button>
-                          </div>
-                        ))}
+                      <div style={{ marginTop: 8 }}>
+                        <AttachmentList attachments={newBookingData.attachments} onRemove={removeAttachment} />
                       </div>
                     )}
 
@@ -3501,13 +3498,13 @@ export default function FleetOpzApp() {
                       </div>
                       <div>
                         <label style={bookingFieldLabelStyle}>Payment Method</label>
-                        <select value={newBookingData.paymentMethod} onChange={(e) => setNewBookingData({ ...newBookingData, paymentMethod: e.target.value })} style={bookingFieldInputStyle(false)}>
+                        <select value={newBookingData.paymentMethod} onChange={(e) => { clearFieldError("referenceCode"); setNewBookingData({ ...newBookingData, paymentMethod: e.target.value }); }} style={bookingFieldInputStyle(false)}>
                           {TRANSACTION_METHODS.map(m => <option key={m} value={m}>{m}</option>)}
                         </select>
                       </div>
                       <div>
                         <label style={bookingFieldLabelStyle}>{REFERENCE_LABEL}{referenceRequired(newBookingData.paymentMethod) ? " *" : ""}</label>
-                        <input type="text" value={newBookingData.referenceCode} onChange={(e) => { clearFieldError("referenceCode"); setNewBookingData({ ...newBookingData, referenceCode: e.target.value }); }} placeholder={referencePlaceholder(newBookingData.paymentMethod)} maxLength={referenceMaxLength(newBookingData.paymentMethod)} style={bookingFieldInputStyle(false, !!fieldErrors.referenceCode)} />
+                        <input id="pay-referenceCode" type="text" value={newBookingData.referenceCode} onChange={(e) => { clearFieldError("referenceCode"); setNewBookingData({ ...newBookingData, referenceCode: e.target.value }); }} placeholder={referencePlaceholder(newBookingData.paymentMethod)} maxLength={referenceMaxLength(newBookingData.paymentMethod)} style={bookingFieldInputStyle(false, !!fieldErrors.referenceCode)} />
                         <FieldErr msg={fieldErrors.referenceCode} />
                       </div>
                       <div>

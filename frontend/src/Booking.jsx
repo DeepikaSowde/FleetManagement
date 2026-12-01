@@ -32,6 +32,7 @@ const BOOKING_STAT_META = {
 };
 import { computeCarAvailabilityTimeline, isBookingClosedOut, getBookingCarSegments, computeCarEarningSplit, computeRentalDuration } from "./useFleetData";
 import ChangeCar from "./ChangeCar";
+import AttachmentList from "./Attachments";
 import { generateVehicleChangeSlip } from "./vehicleChangeSlip";
 import { generateInvoicePdf, nextReceiptNumber } from "./invoicePdf";
 import { computeMileageSplit, MAX_ODOMETER_KM } from "./mileage";
@@ -636,6 +637,8 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
   const [showHandover, setShowHandover] = useState(false);
   // Active Overview sub-tab (Rental | Payment | Customer | Vehicle | Cancellation).
   const [overviewTab, setOverviewTab] = useState("Rental");
+  // Older bookings saved a single `attachment` object instead of a list.
+  const bookingAttachments = booking.attachments || (booking.attachment ? [booking.attachment] : []);
   // Security-deposit refund modal (replaces the old window.prompt). A refund
   // lower than the deposit held requires a reason, captured here and recorded
   // in the booking history + on the booking (depositRefundedReason).
@@ -1789,6 +1792,13 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
               </div>
               )}
               {overviewTab === "Rental" && hasHandedOver(booking) && <CarHistory booking={booking} fleet={fleet} />}
+              {/* Files attached to the booking (added or removed through Edit). */}
+              {overviewTab === "Rental" && bookingAttachments.length > 0 && (
+                <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: "10px 14px", background: C.surface }}>
+                  <SectionHeading size="sm">Attachments</SectionHeading>
+                  <AttachmentList attachments={bookingAttachments} />
+                </div>
+              )}
 
               {/* Cancellation — cancel an active/upcoming booking: records the
                   actual return date/time, deposit refunded and reason, then flags

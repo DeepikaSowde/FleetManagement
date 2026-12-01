@@ -1,6 +1,7 @@
 // Request handling for /api/bookings.
 const Booking = require("../models/bookingModel");
 const AuditLog = require("../models/auditLogModel");
+const attachmentCleanup = require("../services/attachmentCleanup");
 
 async function list(req, res, next) {
   try {
@@ -24,8 +25,12 @@ async function create(req, res, next) {
 
 async function update(req, res, next) {
   try {
+    // Only a save that sends attachments can remove one.
+    const touchesFiles = req.body.attachments !== undefined || req.body.attachment !== undefined;
+    const before = touchesFiles ? await Booking.getById(req.params.id) : null;
     const booking = await Booking.update(req.params.id, req.body);
     if (!booking) return res.status(404).json({ message: "Booking not found" });
+    if (before) await attachmentCleanup.deleteRemoved(before, booking);
     res.json(booking);
   } catch (err) {
     next(err);
