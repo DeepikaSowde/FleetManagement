@@ -19,7 +19,7 @@
 //    charged at the swap.
 //  • Deposit stays; an optional top-up can be collected. Nothing is refunded
 //    from the deposit mid-booking.
-import { computeBookingInvoice, computeCarEarningSplit, calendarDaysBetween, rentalStartOf } from "./useFleetData";
+import { computeBookingInvoice, computeCarEarningSplit, calendarDaysBetween, rentalStartOf, segmentRateOf } from "./useFleetData";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -62,7 +62,10 @@ export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRa
   const curFrom = b.currentCarFrom || rentalStartOf(b);
   const oldDays = calendarDaysBetween(curFrom, swapAt);
   const newDays = calendarDaysBetween(swapAt, b.end);
-  const currentRate = Number(b.rate) || 0;
+  // The rate the booking is really on now (a typed Total Rental Amount counts,
+  // not just the car's suggested rate). Daily bookings only.
+  const current = segmentRateOf(b, (b.carHistory || []).length);
+  const currentRate = isMonthly || current.isHourly ? Number(b.rate) || 0 : current.rate;
   const rateForNew = rateMode === "new" ? Number(newRate) || 0 : currentRate;
   const vatPct = Number(b.vatRate) || 0;
   const at = new Date().toISOString();
@@ -83,13 +86,10 @@ export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRa
     const value = currentCarRentalValue(b);
     const totalDays = oldDays + newDays;
     oldRentalShare = round2(totalDays > 0 ? (value * oldDays) / totalDays : 0);
-    // What a day is worth as the rental was priced (the agreed rental over the
-    // scheduled dates, or the rate an earlier swap moved to), so only the
-    // difference between the two rates is charged or credited. A credit never
-    // exceeds what is left of the rental for the new car.
-    const repriced = (b.carHistory || []).some((x) => x.rateMode === "new");
-    const pricedDays = calendarDaysBetween(b.start, b.end);
-    const perDay = repriced || !(pricedDays > 0) ? currentRate : computeBookingInvoice(b).rateCharge / pricedDays;
+    // Only the difference between the agreed daily rate and the new one is
+    // charged or credited. A credit never exceeds what is left of the rental
+    // for the new car.
+    const perDay = current.isHourly ? currentRate : (current.exact ?? currentRate);
     rateAdjustment = rateMode === "new"
       ? round2(Math.max((rateForNew - perDay) * newDays, oldRentalShare - value))
       : 0;

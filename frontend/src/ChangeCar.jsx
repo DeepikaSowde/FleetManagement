@@ -351,7 +351,7 @@ export default function ChangeCar({ booking, fleet, checkBookingConflict, onSave
           <>
             {row(`${booking.plate} — days (swap day not counted)`, `${pricing.oldDays} day${pricing.oldDays === 1 ? "" : "s"} · ${money(pricing.oldRentalShare)}`)}
             {row(`${newPlate} — days (from swap day)`, `${pricing.newDays} day${pricing.newDays === 1 ? "" : "s"}`)}
-            {row(pricing.rateAdjustment > 0 ? "Upgrade charge" : pricing.rateAdjustment < 0 ? "Downgrade credit" : "Rate difference", pricing.rateAdjustment === 0 ? "None" : `${money(pricing.rateAdjustment)} + VAT`)}
+            {row(pricing.rateAdjustment > 0 ? "Upgrade charge" : pricing.rateAdjustment < 0 ? "Downgrade credit" : "Rate difference", pricing.rateAdjustment === 0 ? "None" : `${money(pricing.rateAdjustment)}${Number(booking.vatRate) ? ` + ${booking.vatRate}% VAT` : ""}`)}
           </>
         ) : (
           <div style={{ fontSize: 11.5, color: C.textMuted }}>Monthly contract: {rateMode === "new" ? "the new rate applies to every month not yet collected." : "the rent schedule stays as it is."}</div>

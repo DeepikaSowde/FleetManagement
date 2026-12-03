@@ -115,7 +115,7 @@ export const generateVehicleChangeSlip = (booking, index, fleet = []) => {
 
   if (swapCharges.length || swapPayments.length || oldSeg.depositTopUp) {
     heading("Charges & Payments at this change");
-    swapCharges.forEach((c) => pair(c.label, `${money(c.amount)}${c.taxable ? " + VAT" : ""}`));
+    swapCharges.forEach((c) => pair(c.label, `${money(c.amount)}${c.taxable && Number(booking.vatRate) ? ` + ${booking.vatRate}% VAT` : ""}`));
     swapPayments.forEach((p) => pair(
       p.amount < 0 ? "Refunded" : "Collected",
       `${money(Math.abs(p.amount))} · ${p.method}${p.reference ? ` · Ref ${p.reference}` : ""}`,

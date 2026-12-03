@@ -141,6 +141,34 @@ export const rentalStartOf = (b) => {
   return local;
 };
 
+// ── AGREED RATE ─────────────────────────────────────────────────────────────
+// The rate the customer was actually given, per day (per hour under 24h). The
+// stored `rate` is the car's suggested rate filled in by the wizard; the Total
+// Rental Amount may have been typed differently, so it is what counts: that
+// amount (plus any extension rental) over the booked duration — the same
+// figure the Pricing step shows. Once a car change moved to a new rate, the
+// stored rate IS the chosen one. Monthly contracts, and records with no rental
+// amount, use the stored rate (`storedRate`).
+export const agreedRateOf = (b, storedRate = b.rate) => {
+  const stored = { rate: Number(storedRate) || 0, isHourly: false };
+  const amount = Number(b.rentalAmount);
+  if (b.rentalType === "monthly" || !(amount > 0)) return stored;
+  const d = computeRentalDuration(b.start, b.end);
+  if (!(d.units > 0)) return stored;
+  const extended = (b.charges || [])
+    .filter((c) => c.type === "extension_rental")
+    .reduce((s, c) => s + (Number(c.amount) || 0), 0);
+  return { rate: Math.round(((amount + extended) / d.units) * 100) / 100, exact: (amount + extended) / d.units, isHourly: d.isHourly };
+};
+
+// The agreed rate in force on car number `index` of a booking (0 = the first).
+export const segmentRateOf = (b, index) => {
+  const history = Array.isArray(b.carHistory) ? b.carHistory : [];
+  const stored = index < history.length ? history[index].rate : b.rate;
+  if (history.slice(0, index).some((s) => s.rateMode === "new")) return { rate: Number(stored) || 0, isHourly: false };
+  return agreedRateOf(b, stored);
+};
+
 // Days one car segment of a CHANGED booking covers. A closed segment keeps
 // the days fixed at its swap; the current car runs from the swap to the
 // booking's return date.

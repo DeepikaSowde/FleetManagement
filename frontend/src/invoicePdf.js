@@ -378,9 +378,8 @@ export const generateInvoicePdf = (booking, car, inv) => {
   }
 
   // --- Any other post-charges (e.g. a Fuel Charge added at Vehicle Return) —
-  // unrelated to an extension, kept exactly as they always rendered: flat
-  // rows, no special breakout, since only extensions were asked to be split
-  // out this way.
+  // unrelated to an extension: flat rows, plus one VAT line for the taxable
+  // ones (when the booking has VAT) so the block adds up to the total below.
   const otherPostCharges = inv.otherPostCharges || [];
   if (otherPostCharges.length > 0) {
     y = cellRow(y, [{ w: contentWidth, text: "Additional Charges", bold: true }]);
@@ -390,6 +389,13 @@ export const generateInvoicePdf = (booking, car, inv) => {
         { w: contentWidth * 0.3, text: money(Number(c.amount) || 0), align: "center" },
       ]);
     });
+    const otherVat = otherPostCharges.filter((c) => c.taxable).reduce((s, c) => s + (Number(c.amount) || 0), 0) * ((Number(inv.vatPct) || 0) / 100);
+    if (otherVat !== 0) {
+      y = cellRow(y, [
+        { w: contentWidth * 0.7, text: `Additional Charges VAT (${inv.vatPct}%)` },
+        { w: contentWidth * 0.3, text: money(otherVat), align: "center" },
+      ]);
+    }
     y += 3;
   }
 

@@ -30,7 +30,7 @@ const BOOKING_STAT_META = {
   Closed:         { title: "Closed", sub: "Total Closed", icon: "🔒", accent: C.navyMid },
   Cancelled:      { title: "Cancelled", sub: "Cancelled", icon: "🚫", accent: C.red },
 };
-import { computeCarAvailabilityTimeline, isBookingClosedOut, getBookingCarSegments, computeCarEarningSplit, computeRentalDuration, calendarDaysBetween, rentalStartOf } from "./useFleetData";
+import { computeCarAvailabilityTimeline, isBookingClosedOut, getBookingCarSegments, computeCarEarningSplit, computeRentalDuration, calendarDaysBetween, rentalStartOf, agreedRateOf, segmentRateOf } from "./useFleetData";
 import ChangeCar from "./ChangeCar";
 import AttachmentList from "./Attachments";
 import { generateVehicleChangeSlip } from "./vehicleChangeSlip";
@@ -2007,7 +2007,7 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
                 {[
                   { label: "Vehicle Name", value: car?.model || booking.plate || "—" },
                   { label: "Registration Number", value: booking.plate || "—" },
-                  { label: "Daily Rate", value: fmt(Number(booking.rate) || 0) },
+                  { label: agreedRateOf(booking).isHourly ? "Hourly Rate" : "Daily Rate", value: fmt(segmentRateOf(booking, (booking.carHistory || []).length).rate) },
                   { label: "Starting Mileage", value: booking.startingMileage ? `${booking.startingMileage} km` : "—" },
                   { label: "Staff → Customer (internal)", value: booking.staffToCustomerKm === "" || booking.staffToCustomerKm == null ? "—" : `${Number(booking.staffToCustomerKm).toLocaleString()} km` },
                   { label: "Fuel Level at Pickup", value: booking.fuelLevel || "—" },
@@ -2222,7 +2222,8 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
                   <SectionHeading size="sm">Completion Summary</SectionHeading>
                   {[
                     { label: "Rental Charges", value: fmt(inv.agreementTotal) },
-                    { label: "Additional Charges", value: fmt(inv.taxableChargesTotal + inv.nonTaxableChargesTotal) },
+                    // Including their VAT, so it adds up with Rental Charges (which has its own).
+                    { label: "Additional Charges", value: fmt(Math.round((inv.finalInvoiceTotal - inv.agreementTotal) * 100) / 100) },
                     { label: "Payments Received", value: fmt(inv.totalPaid) },
                   ].map(row => (
                     <div key={row.label} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", fontSize: 12.5, color: C.textSec }}>
@@ -2828,7 +2829,7 @@ const CarHistory = ({ booking, fleet }) => {
                   <td style={cell}>{(i === 0 ? formatDateTime(booking.handoverAt) : formatDateTime(s.start)) || "—"}</td>
                   <td style={cell}>{(s.closed ? formatDateTime(s.end) : formatDateTime(booking.actualReturnAt)) || "—"}</td>
                   <td style={{ ...cell, textAlign: "right" }}>{isMonthly ? "—" : days}</td>
-                  <td style={{ ...cell, textAlign: "right", ...mono }}>{fmt(Number(s.closed ? s.rate : booking.rate) || 0)}</td>
+                  <td style={{ ...cell, textAlign: "right", ...mono }}>{fmt(segmentRateOf(booking, i).rate)}{segmentRateOf(booking, i).isHourly ? "/hr" : ""}</td>
                   <td style={{ ...cell, textAlign: "right", ...mono }}>{earned === null ? "—" : fmt(Math.round(earned * 100) / 100)}</td>
                   <td style={cell}>{km(s)}</td>
                   <td style={cell}>
