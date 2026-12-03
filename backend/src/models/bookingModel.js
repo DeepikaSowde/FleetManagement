@@ -495,6 +495,21 @@ function swapInstantMs(swapAt, swapAtUtc) {
   return wallAsUtc - 14 * HOUR;
 }
 
+// When the first car actually went out, as local wall-clock time like swapAt
+// ("2026-11-12T15:20") — the Vehicle Handover, not the scheduled Pickup (same
+// rule as rentalStartOf in frontend/src/useFleetData.js). handoverAt is usually
+// a zoned instant, so it is put in the browser's time zone, read from the gap
+// between swapAt and swapAtUtc. Without that, the most lenient reading is used.
+function handoverWallClock(handoverAt, swapAt, swapAtUtc) {
+  const raw = String(handoverAt);
+  if (!hasZone(raw)) return raw.slice(0, 16);
+  const wall = wallAsUtcMs(swapAt);
+  const sent = isBlank(swapAtUtc) ? NaN : new Date(String(swapAtUtc)).getTime();
+  const known = Number.isFinite(sent) && sent >= wall - 14 * HOUR_MS && sent <= wall + 12 * HOUR_MS;
+  const offset = known ? wall - sent : -12 * HOUR_MS;
+  return new Date(new Date(raw).getTime() + offset).toISOString().slice(0, 16);
+}
+
 async function changeCar(id, body, actor) {
   const newPlate = String(body.newPlate || "").trim();
   if (!newPlate) throw badRequest("Choose the new car.");
@@ -540,7 +555,7 @@ async function changeCar(id, body, actor) {
     if (current.actualReturnAt || current.forceCompleted || !isBlank(current.mileageIn)) {
       throw badRequest("This booking's car has already been returned.");
     }
-    const segFrom = current.currentCarFrom || current.start;
+    const segFrom = current.currentCarFrom || handoverWallClock(current.handoverAt, swapAt, body.swapAtUtc);
     if (swapMs < new Date(segFrom).getTime()) {
       throw badRequest("The swap time can't be before the current car was handed over on this booking.");
     }

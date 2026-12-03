@@ -120,6 +120,27 @@ export const calendarDaysBetween = (from, to) => {
   return Math.max(0, Math.round((utc(to) - utc(from)) / 86400000));
 };
 
+// ── ACTUAL RENTAL START ─────────────────────────────────────────────────────
+// When the car actually went to the customer, as local wall-clock time
+// ("YYYY-MM-DDTHH:mm", the format booking times use): the Vehicle Handover,
+// not the scheduled Pickup. Actual Rental Days, Change Car and Car History all
+// count from here. A booking with no handover on record uses its Pickup, as
+// does an older record whose handover was entered after its first car change
+// (that segment's own start is kept, so the days never run backwards).
+export const rentalStartOf = (b) => {
+  const raw = String(b.handoverAt || "");
+  if (!raw) return b.start;
+  let local = raw.slice(0, 16);
+  if (/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    const d = new Date(raw);
+    if (isNaN(d)) return b.start;
+    local = `${d.toLocaleDateString("en-CA")}T${d.toTimeString().slice(0, 5)}`;
+  }
+  const first = Array.isArray(b.carHistory) ? b.carHistory[0] : null;
+  if (first?.to && local > String(first.to).slice(0, 16)) return first.from || b.start;
+  return local;
+};
+
 // Days one car segment of a CHANGED booking covers. A closed segment keeps
 // the days fixed at its swap; the current car runs from the swap to the
 // booking's return date.

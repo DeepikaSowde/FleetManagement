@@ -7,17 +7,19 @@
 // Agreed rules:
 //  • Days: the old car isn't counted on the swap day, the new car is — so the
 //    old car gets (swap date − its start date) days and the new car (end date
-//    − swap date) days, which add up to the booking's days.
+//    − swap date) days. The first car starts at the actual Vehicle Handover,
+//    not the scheduled Pickup.
 //  • Rate: staff choose "same rate" (the price doesn't change) or "new car's
 //    rate" (the new car's remaining days are re-priced at its rate). The
 //    difference is an upgrade charge (collected at the swap) or a downgrade
-//    credit (refunded if already paid). Same rate onto a dearer car is a free
+//    credit (refunded if already paid). It is the difference in daily rate
+//    only: an early or late handover never adds or removes rental charge. Same rate onto a dearer car is a free
 //    upgrade and needs an approver's name.
 //  • Old car's fuel / mileage / damage charges and an optional swap fee are
 //    charged at the swap.
 //  • Deposit stays; an optional top-up can be collected. Nothing is refunded
 //    from the deposit mid-booking.
-import { computeBookingInvoice, computeCarEarningSplit, calendarDaysBetween } from "./useFleetData";
+import { computeBookingInvoice, computeCarEarningSplit, calendarDaysBetween, rentalStartOf } from "./useFleetData";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -57,7 +59,7 @@ const currentCarRentalValue = (b) => {
 // overpaid, when the swap lowered the price below what they've already paid.
 export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRate, swapFee, oldCarCharges = [], actor = "System" }) => {
   const isMonthly = b.rentalType === "monthly";
-  const curFrom = b.currentCarFrom || b.start;
+  const curFrom = b.currentCarFrom || rentalStartOf(b);
   const oldDays = calendarDaysBetween(curFrom, swapAt);
   const newDays = calendarDaysBetween(swapAt, b.end);
   const currentRate = Number(b.rate) || 0;
@@ -81,9 +83,16 @@ export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRa
     const value = currentCarRentalValue(b);
     const totalDays = oldDays + newDays;
     oldRentalShare = round2(totalDays > 0 ? (value * oldDays) / totalDays : 0);
-    const sameRest = value - oldRentalShare;
-    const newRest = rateMode === "new" ? rateForNew * newDays : sameRest;
-    rateAdjustment = round2(newRest - sameRest);
+    // What a day is worth as the rental was priced (the agreed rental over the
+    // scheduled dates, or the rate an earlier swap moved to), so only the
+    // difference between the two rates is charged or credited. A credit never
+    // exceeds what is left of the rental for the new car.
+    const repriced = (b.carHistory || []).some((x) => x.rateMode === "new");
+    const pricedDays = calendarDaysBetween(b.start, b.end);
+    const perDay = repriced || !(pricedDays > 0) ? currentRate : computeBookingInvoice(b).rateCharge / pricedDays;
+    rateAdjustment = rateMode === "new"
+      ? round2(Math.max((rateForNew - perDay) * newDays, oldRentalShare - value))
+      : 0;
     if (rateAdjustment !== 0) {
       newCharges.push({
         id: stamp("rate"),

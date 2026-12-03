@@ -30,7 +30,7 @@ const BOOKING_STAT_META = {
   Closed:         { title: "Closed", sub: "Total Closed", icon: "🔒", accent: C.navyMid },
   Cancelled:      { title: "Cancelled", sub: "Cancelled", icon: "🚫", accent: C.red },
 };
-import { computeCarAvailabilityTimeline, isBookingClosedOut, getBookingCarSegments, computeCarEarningSplit, computeRentalDuration } from "./useFleetData";
+import { computeCarAvailabilityTimeline, isBookingClosedOut, getBookingCarSegments, computeCarEarningSplit, computeRentalDuration, calendarDaysBetween, rentalStartOf } from "./useFleetData";
 import ChangeCar from "./ChangeCar";
 import AttachmentList from "./Attachments";
 import { generateVehicleChangeSlip } from "./vehicleChangeSlip";
@@ -186,16 +186,20 @@ const actualReturnError = (b, date, time) => {
 //     Overview always shows the days the booking was created and priced on,
 //     and never changes after an early/late return.
 //   - "actual": actual Vehicle Handover → actual Vehicle Return. Only once the
-//     car is back (null before). The time the car was really out, to the
-//     nearest day — display only; the stored rental amount and invoice are
-//     not re-priced by it.
+//     car is back (null before).
+//   - "usage": like "actual", but counts to the scheduled Return while the car
+//     is still out, and is the booked duration before handover.
+//     Both count calendar days (the Change Car rule, so each car's days add up
+//     to it) and are display only; the rental amount and invoice are not
+//     re-priced by them.
 const bookingDurationOf = (b, mode = "booked") => {
   let from = b.start;
   let to = b.end;
-  if (mode === "actual") {
-    if (!b.actualReturnAt) return null;
-    from = b.handoverAt || b.start;
-    to = b.actualReturnAt;
+  if (mode === "actual" && !b.actualReturnAt) return null;
+  if (mode === "usage" && !b.handoverAt) mode = "booked";
+  if (mode !== "booked") {
+    from = rentalStartOf(b);
+    to = b.actualReturnAt || b.end;
   }
   const ms = (from && to) ? (new Date(to) - new Date(from)) : 0;
   // Monthly contracts are billed per month — report months + SGD/month.
@@ -211,7 +215,7 @@ const bookingDurationOf = (b, mode = "booked") => {
   }
   const hoursExact = Math.max(0, ms / 3600000);
   if (hoursExact > 0 && hoursExact < 24) return hours(Math.max(1, Math.ceil(hoursExact)));
-  return days(Math.max(0, Math.round(ms / 86400000)));
+  return days(calendarDaysBetween(from, to));
 };
 // True once the pickup date/time has arrived but handover still hasn't
 // happened — used to surface an "Awaiting Handover" flag so staff notice
@@ -1747,14 +1751,14 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
                 {[
                   { label: "Booking ID", value: booking.id },
                   { label: "Booking Status", value: booking.status },
-                  // Booked period (scheduled → scheduled), matching Total Rental Days below.
+                  // Booked period (scheduled → scheduled).
                   { label: "Rental Period", value: `${formatDateTime(booking.start)} → ${formatDateTime(booking.end)}` },
                   { label: "Pickup Date & Time", value: formatDateTime(booking.start) || "—" },
                   // Always the scheduled return. The real return moment (actualReturnAt, set by a
                   // normal return or a cancellation with return) is shown on its own row below;
                   // the invoice and duration still use it as before.
                   { label: "Return Date & Time", value: formatDateTime(booking.end) || "—" },
-                  { label: "Total Rental Days", value: bookingDurationOf(booking).summary },
+                  { label: "Total Rental Days", value: bookingDurationOf(booking, "usage").summary },
                 ].map(row => (
                   <div key={row.label} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "3px 0", fontSize: 12 }}>
                     <span style={{ color: C.textMuted }}>{row.label}</span>
@@ -2802,13 +2806,14 @@ const CarHistory = ({ booking, fleet }) => {
           <tbody>
             {segments.map((s, i) => {
               const earned = split ? split[i].total : (isMonthly ? null : rentalTotal);
-              // Unchanged booking: actual days once returned (matches the Handover/Return
-              // columns), booked days while still out. Changed bookings keep the swap split.
-              // Shown with its unit so a same-day rental reads "9 Hrs", not a bare
-              // number that looks like days — same duration as the Rental Summary.
-              const dur = bookingDurationOf(booking, "actual") || bookingDurationOf(booking);
+              // Counted from the actual handover: each car from when it went out to when it
+              // came back (the current car: to the actual return, else the scheduled one),
+              // by the swap-day rule, so the cars add up to Total Rental Days. An unchanged
+              // booking shows that total, with its unit so a same-day rental reads "9 Hrs".
+              const dur = bookingDurationOf(booking, "usage");
+              const segDays = calendarDaysBetween(i === 0 ? rentalStartOf(booking) : s.start, s.closed ? s.end : (booking.actualReturnAt || booking.end));
               const days = split
-                ? `${split[i].days} Day${split[i].days === 1 ? "" : "s"}`
+                ? `${segDays} Day${segDays === 1 ? "" : "s"}`
                 : dur.isHourly ? `${dur.count} Hr${dur.count === 1 ? "" : "s"}` : dur.summary;
               return (
                 <tr key={`${s.plate}-${i}`}>

@@ -14,6 +14,7 @@ import { validatePaymentReference, REFERENCE_LABEL, referencePlaceholder, refere
 import PaymentRefError from "./PaymentRefError";
 import { MAX_ODOMETER_KM } from "./mileage";
 import { computeSwapPricing, buildChangeCarPayload, SWAP_CHARGE_TYPES } from "./carSwap";
+import { rentalStartOf } from "./useFleetData";
 import { generateVehicleChangeSlip } from "./vehicleChangeSlip";
 
 const FUEL_LEVELS = ["Full", "3/4", "1/2", "1/4", "Empty"];
@@ -90,7 +91,7 @@ export default function ChangeCar({ booking, fleet, checkBookingConflict, onSave
   const swapAt = swapDate && swapTime ? `${swapDate}T${swapTime}` : "";
   const isMonthly = booking.rentalType === "monthly";
   const handoverOdo = (Number(booking.startingMileage) || 0) + (Number(booking.staffToCustomerKm) || 0);
-  const currentFrom = booking.currentCarFrom || booking.start;
+  const currentFrom = booking.currentCarFrom || rentalStartOf(booking);
   const newCar = fleet.find((c) => c.plate === newPlate);
 
   // Every other car, with why it can't be picked (if it can't). Only cars
