@@ -85,11 +85,18 @@ export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRa
   } else {
     const value = currentCarRentalValue(b);
     const totalDays = oldDays + newDays;
-    oldRentalShare = round2(totalDays > 0 ? (value * oldDays) / totalDays : 0);
+    const perDay = current.isHourly ? currentRate : (current.exact ?? currentRate);
+    // The old car's share is its counted days at the agreed daily rate, capped
+    // at the rental still on the booking (an early handover can give more
+    // calendar days than were billed). Don't spread the rental over the
+    // calendar days: after an early handover that prices a full day below the
+    // daily rate. Under-24h bookings have no daily rate, so they still split.
+    oldRentalShare = round2(!current.isHourly
+      ? Math.min(oldDays * perDay, value)
+      : totalDays > 0 ? (value * oldDays) / totalDays : 0);
     // Only the difference between the agreed daily rate and the new one is
     // charged or credited. A credit never exceeds what is left of the rental
     // for the new car.
-    const perDay = current.isHourly ? currentRate : (current.exact ?? currentRate);
     rateAdjustment = rateMode === "new"
       ? round2(Math.max((rateForNew - perDay) * newDays, oldRentalShare - value))
       : 0;
