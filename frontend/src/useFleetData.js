@@ -627,7 +627,7 @@ const rangesOverlap = (aStart, aEnd, bStart, bEnd) => aStart < bEnd && aEnd > bS
 // physically out. Mirrors computeCarAvailabilityTimeline's own isOverdueNow
 // check, which already treats these days as occupied on the calendar view.
 const FAR_FUTURE_MS = new Date(8640000000000000).getTime();
-const conflictBlockingEnd = (b) => {
+export const conflictBlockingEnd = (b) => {
   const effectiveEnd = getEffectiveBookingEnd(b);
   if (!b.actualReturnAt && !b.cancelled && effectiveEnd) {
     const todayStr = new Date().toISOString().slice(0, 10);

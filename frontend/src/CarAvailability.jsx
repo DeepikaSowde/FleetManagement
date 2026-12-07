@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
-import { bookingWindowsForPlate, computeRentalDuration, coeInsuranceIssue } from "./useFleetData";
+import { bookingWindowsForPlate, computeRentalDuration, coeInsuranceIssue, conflictBlockingEnd } from "./useFleetData";
 
 // ============================================================================
 // Car Availability — calendar-centric redesign.
@@ -123,20 +123,9 @@ const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 // ── Availability primitives (shared convention with useFleetData) ──────────
 const rangesOverlap = (aStart, aEnd, bStart, bEnd) => aStart < bEnd && aEnd > bStart;
 
-// A booking that's overdue (real today is past its scheduled end) and not
-// yet actually returned must keep blocking availability indefinitely — not
-// just up to the scheduled end it already missed — until a real return
-// (actualReturnAt) is recorded. Without this, a booking's scheduled end
-// date passing would make the calendar show the car "available" the very
-// next day even though it's still with the customer. Mirrors the same rule
-// useFleetData.js's booking-conflict guard applies.
-const FAR_FUTURE_MS = new Date(8640000000000000).getTime();
-const effectiveBlockingEndMs = (b) => {
-  const effectiveEndSrc = b.actualReturnAt || b.end;
-  if (!effectiveEndSrc) return null;
-  if (!b.actualReturnAt && todayISO() > effectiveEndSrc.slice(0, 10)) return FAR_FUTURE_MS;
-  return new Date(effectiveEndSrc).getTime();
-};
+// How long a booking holds its car — including an overdue, not-returned one,
+// which holds it until the return is recorded — comes from conflictBlockingEnd,
+// the rule New Booking's conflict check uses. Don't re-derive it here.
 
 function dayAvailabilityStatus(plate, dateISO, { bookings, checkBookingConflict } = {}) {
   const dayStartISO = `${dateISO}T00:00`;
@@ -147,10 +136,10 @@ function dayAvailabilityStatus(plate, dateISO, { bookings, checkBookingConflict 
     const dayEnd = new Date(dayEndISO).getTime();
     const overlapping = bookingWindowsForPlate(bookings, plate).filter(b =>
       !b.cancelled && b.start && b.end &&
-      rangesOverlap(dayStart, dayEnd, new Date(b.start).getTime(), effectiveBlockingEndMs(b))
+      rangesOverlap(dayStart, dayEnd, new Date(b.start).getTime(), conflictBlockingEnd(b))
     );
     if (overlapping.length === 0) return "available";
-    const fullyCovered = overlapping.some(b => new Date(b.start).getTime() <= dayStart && effectiveBlockingEndMs(b) >= dayEnd);
+    const fullyCovered = overlapping.some(b => new Date(b.start).getTime() <= dayStart && conflictBlockingEnd(b) >= dayEnd);
     return fullyCovered ? "booked" : "partial";
   }
 
@@ -177,15 +166,9 @@ function continuousAvailability(plate, fromISO, ctx, maxDays = 90) {
 }
 
 // Is a car free for an ENTIRE [start,end) booking range?
-function isFreeForRange(plate, range, { bookings, checkBookingConflict } = {}) {
+// Asks the very check New Booking runs, so the two can't disagree.
+function isFreeForRange(plate, range, { checkBookingConflict } = {}) {
   if (!range) return false;
-  if (Array.isArray(bookings)) {
-    const s = new Date(range.start).getTime(), e = new Date(range.end).getTime();
-    return !bookingWindowsForPlate(bookings, plate).some(b =>
-      !b.cancelled && b.start && b.end &&
-      rangesOverlap(s, e, new Date(b.start).getTime(), effectiveBlockingEndMs(b))
-    );
-  }
   return checkBookingConflict ? !checkBookingConflict(plate, range.start, range.end) : true;
 }
 
