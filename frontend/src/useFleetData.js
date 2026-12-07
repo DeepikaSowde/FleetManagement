@@ -9,12 +9,6 @@ import api from "./services/api";
 // aims a bit higher so the business is actually profitable, not just breaking even.
 const TARGET_MARGIN_PCT = 15;
 
-// A car should never sit in "Maintenance" for more than this many days before
-// being auto-released back to "Available" (see the effect below). Exported so
-// anything projecting future availability (e.g. the Booking module's 10-day
-// timeline) uses the exact same window instead of a second hardcoded number.
-export const MAINTENANCE_MAX_DAYS = 3;
-
 // Normalizes any date-ish value (a plain "YYYY-MM-DD" or a full datetime
 // string/timestamp) down to its calendar date. Needed because booking.start
 // and booking.end carry a specific pickup/return time — comparing those
@@ -440,11 +434,10 @@ export const computeBookingStatus = (booking, todayStr) => {
 };
 
 // A car's status is fully derived — Maintenance is the one state that can't
-// be inferred from bookings alone (it's a manual/automatic flag set when a
-// rental completes, and cleared when maintenance is completed), everything
-// else follows directly from the car's own bookings:
-//   Maintenance   → only ever set manually (e.g. directly on fleet data); nothing
-//                   in this app moves a car into Maintenance automatically anymore
+// be inferred from bookings (set by a Repairs & Maintenance expense, cleared
+// only by Complete Maintenance), everything else follows directly from the
+// car's own bookings:
+//   Maintenance   → the stored flag, until Complete Maintenance
 //   Ending Today  → has a booking whose derived status is "Ending Today"
 //   On Rental     → has a booking whose derived status is "Active"
 //   Upcoming      → has a future booking ("Upcoming") and nothing above applies
@@ -477,11 +470,10 @@ export const fleetDisplayStatus = (status) => {
 // module's 10-day timeline, and by the New Booking wizard's Pickup/Return
 // calendars — both read this same projection, so neither can disagree with
 // the other or with checkBookingConflict about what's actually available).
-// Everything it relies on (computeBookingStatus, MAINTENANCE_MAX_DAYS) is the
-// exact same logic "today" status already uses, just replayed once per day
-// instead of once for today.
-//   Maintenance   → projected using the car's maintenanceStartDate + MAINTENANCE_MAX_DAYS,
-//                   for a car manually placed into Maintenance (nothing automatic sets this)
+// It relies on the exact same logic "today" status already uses, just
+// replayed once per day instead of once for today.
+//   Maintenance   → every day while the car is under maintenance: there is no
+//                   end date until Complete Maintenance is used in Fleet
 //   Ending Today  → dateStr is exactly a booking's effective end date (see
 //                   getEffectiveBookingEnd — the actual return date once
 //                   returned, otherwise the current/latest scheduled end,
@@ -519,13 +511,6 @@ export const computeCarAvailabilityTimeline = (car, bookings, days = 10, fromDat
   const start = fromDateStr ? new Date(fromDateStr) : new Date();
   const carBookings = bookingWindowsForPlate(bookings.filter(b => !b.cancelled), car.plate);
 
-  // Same auto-release window the maintenance effect uses — projected forward
-  // instead of checked against "today", so future days past the release date
-  // correctly fall through to the booking-derived statuses below.
-  const maintenanceEndStr = car.status === "Maintenance" && car.maintenanceStartDate
-    ? new Date(new Date(car.maintenanceStartDate).getTime() + MAINTENANCE_MAX_DAYS * 86400000).toISOString().slice(0, 10)
-    : null;
-
   // "HH:MM" pulled straight from the stored naive datetime string, so the
   // return time shown to the user matches what was entered (no UTC shift).
   const timeOf = (v) => (typeof v === "string" && v.includes("T") ? v.slice(11, 16) : "");
@@ -544,7 +529,7 @@ export const computeCarAvailabilityTimeline = (car, bookings, days = 10, fromDat
     let availableFrom = null;  // set when a booking's effective end lands today: car is free FROM this time
     let availableUntil = null; // set when a booking's start lands today: car is free UNTIL this time
 
-    if (maintenanceEndStr && dateStr < maintenanceEndStr) {
+    if (car.status === "Maintenance") {
       status = "Maintenance";
     } else {
       let occupied = false;         // out all day (mid-rental, or overdue & not returned)
@@ -1110,13 +1095,11 @@ export const useFleetData = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, earnings, bookings]);
 
-  // A car goes straight back to "Available" once one of its bookings'
-  // derived status becomes "Completed" (whether that's because the end date
-  // passed, or because staff force-completed it early / confirmed a return).
-  // The automatic "Maintenance" flow has been removed entirely — nothing
-  // moves a car into Maintenance automatically anymore. maintenanceTriggered
-  // just prevents this effect from re-firing once a booking's already been
-  // handled. The release is persisted to the backend.
+  // Marks each booking once when its derived status first becomes "Completed"
+  // (maintenanceTriggered — Booking.jsx then no longer lets it be set back to
+  // Active). It never writes to the car: "On Rental" is worked out from the
+  // bookings themselves, and only Complete Maintenance releases a car from
+  // Maintenance.
   useEffect(() => {
     if (!loaded) return;
     const newlyCompleted = bookings.filter(
@@ -1124,17 +1107,9 @@ export const useFleetData = () => {
     );
     if (newlyCompleted.length === 0) return;
 
-    const released = { status: "Available", maintenanceStartDate: null, maintenanceCompletedAt: todayStr, maintenanceAutoReleased: false };
-    const platesToRelease = [...new Set(newlyCompleted.map(b => b.plate))];
-    setFleet(prev => prev.map(c =>
-      platesToRelease.includes(c.plate) ? { ...c, ...released } : c
-    ));
     setBookings(prev => prev.map(b =>
       newlyCompleted.some(nb => nb.id === b.id) ? { ...b, maintenanceTriggered: true } : b
     ));
-    platesToRelease.forEach(plate =>
-      api.put(`/fleet/${encodeURIComponent(plate)}`, released).catch(onWriteError)
-    );
     newlyCompleted.forEach(b =>
       api.put(`/bookings/${b.id}`, { maintenanceTriggered: true }).catch(onWriteError)
     );
@@ -1252,6 +1227,20 @@ export const useFleetData = () => {
     api.put(`/bookings/${bookingId}`, updates).catch(onWriteError);
   };
 
+  // Vehicle Handover is NOT optimistic: the server may refuse it (the car has
+  // gone into Maintenance), and nothing may change — and no Rental Agreement be
+  // produced — until it has accepted. Throws the server's error to the caller.
+  const handoverBooking = async (bookingId, updates) => {
+    try {
+      const saved = await api.put(`/bookings/${bookingId}`, updates);
+      setBookings(prev => prev.map(b => (b.id === bookingId ? saved : b)));
+      return saved;
+    } catch (err) {
+      reload();
+      throw err;
+    }
+  };
+
   const deleteBooking = (bookingId) => {
     setBookings(prev => prev.filter(b => b.id !== bookingId));
     api.del(`/bookings/${bookingId}`).catch(onWriteError);
@@ -1303,28 +1292,32 @@ export const useFleetData = () => {
     const amt = expense.amount === "" || expense.amount === null || expense.amount === undefined
       ? null : parseFloat(expense.amount);
     const newExpense = { ...expense, id: nextId, amount: amt };
+    const opensMaintenance = newExpense.category === "Repairs & Maintenance" && !!newExpense.plate;
+    // Not allowed while the car is out with a customer. Returned to the form,
+    // which shows it and keeps what was typed.
+    if (opensMaintenance) {
+      const rental = bookings.find(b => b.plate === newExpense.plate && !b.cancelled && !b.forceCompleted && b.handoverAt && !b.mileageIn);
+      if (rental) return { error: `${newExpense.plate} is on rental (booking ${rental.id}), so a Repairs & Maintenance expense can't be added until it is returned.` };
+    }
     setExpenses(prev => [...prev, newExpense]);
     api.post("/expenses", newExpense).catch(onWriteError);
 
     // Logging a "Repairs & Maintenance" expense against a car opens a
-    // maintenance issue on it: the car goes to "Maintenance" (FleetOpz's
-    // out-of-service status) using the expense's own date as the record
-    // date — no separate Start Date field. Nothing else in this app clears
-    // Maintenance automatically; only completeMaintenance() below does.
-    // If the car is ALREADY under an open issue, this is just another cost
-    // against it — the start date (and the linked expense) must not be reset.
-    // `maintenanceExpenseId` remembers which expense IS this issue's cost, so
-    // completeMaintenance() below knows exactly which record to update once
-    // the actual amount is confirmed at completion time.
-    if (newExpense.category === "Repairs & Maintenance" && newExpense.plate) {
-      const car = fleet.find(c => c.plate === newExpense.plate);
-      if (car && car.status !== "Maintenance") {
-        updateFleet(newExpense.plate, {
-          status: "Maintenance",
-          maintenanceStartDate: newExpense.date || new Date().toISOString().slice(0, 10),
-          maintenanceExpenseId: newExpense.id,
-        });
-      }
+    // maintenance issue on it: the car goes to "Maintenance" using the
+    // expense's own date as the record date. The SERVER makes that change in
+    // the same transaction as the expense (expenseModel.create), so here it is
+    // only mirrored on screen. If the car is ALREADY under an open issue, this
+    // is just another cost against it — the start date (and the linked
+    // expense) must not be reset. `maintenanceExpenseId` remembers which
+    // expense IS this issue's cost, so completeMaintenance() below knows which
+    // record to update once the actual amount is confirmed.
+    if (opensMaintenance) {
+      setFleet(prev => prev.map(c => (c.plate === newExpense.plate && c.status !== "Maintenance" ? {
+        ...c,
+        status: "Maintenance",
+        maintenanceStartDate: newExpense.date || new Date().toISOString().slice(0, 10),
+        maintenanceExpenseId: newExpense.id,
+      } : c)));
     }
   };
 
@@ -1342,13 +1335,16 @@ export const useFleetData = () => {
         updateExpense(car.maintenanceExpenseId, { amount: Number(amount) });
       }
     }
-    updateFleet(plate, {
+    const released = {
       status: "Available",
       maintenanceStartDate: null,
       maintenanceExpenseId: null,
       maintenanceCompletedAt: new Date().toISOString(),
       maintenanceAutoReleased: false,
-    });
+    };
+    setFleet(prev => prev.map(c => c.plate === plate ? { ...c, ...released } : c));
+    // completeMaintenance tells the server this is the deliberate release.
+    api.put(`/fleet/${encodeURIComponent(plate)}`, { ...released, completeMaintenance: true }).catch(onWriteError);
   };
 
   const updateExpense = (expenseId, updates) => {
@@ -2073,6 +2069,7 @@ export const useFleetData = () => {
     deleteBooking,
     checkBookingConflict,
     changeCar,
+    handoverBooking,
     writeError,
     clearWriteError: () => setWriteError(""),
 

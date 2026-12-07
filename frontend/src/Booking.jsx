@@ -580,7 +580,7 @@ const BookingActivityTimeline = ({ booking, inv }) => {
 // Opens either from clicking "View" on a row in the Bookings table, or
 // automatically right after a new booking is created (see `detailBookingId`
 // prop on <Booking>).
-const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab, onClose, onUpdateBooking, onEditBooking, onExtendBooking, onChangeCar, checkBookingConflict, actor = "System" }) => {
+const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab, onClose, onUpdateBooking, onHandover, onEditBooking, onExtendBooking, onChangeCar, checkBookingConflict, actor = "System" }) => {
   const [showChangeCar, setShowChangeCar] = useState(false);
   // One append-only audit entry, attributed to the real logged-in user.
   const histEntry = (type, detail) => ({ id: `h-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, type, at: new Date().toISOString(), by: actor, detail });
@@ -708,6 +708,8 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
   const [cancelBy, setCancelBy] = useState("company");
   const returnRef = useRef(null);
 
+  // Stops a second click while a Vehicle Handover is still saving.
+  const handoverSavingRef = useRef(false);
   if (!booking) return null;
   const car = fleet.find(c => c.plate === booking.plate);
   const inv = computeBookingInvoice(booking);
@@ -742,7 +744,12 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
     return receiptNumber;
   };
 
-  const handleCompleteHandover = () => {
+  const maintenanceHandoverMessage = () => `${booking.plate} is under maintenance, so it can't be handed over. Change the car in Edit Booking and save, or use Complete Maintenance in Fleet.`;
+
+  const handleCompleteHandover = async () => {
+    if (handoverSavingRef.current) return;
+    // Checked first: nothing is saved and no Agreement is made for such a car.
+    if (car?.status === "Maintenance") { setHandoverNotice(maintenanceHandoverMessage()); return; }
     // The plate/date conflict check at booking creation only compares
     // scheduled date ranges — it can't know a return is running late. So
     // re-check for real, right here: if some OTHER booking on this same car
@@ -825,7 +832,16 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
       } : {}),
       history: withHistory(histEntry("handover", `Odometer ${startingMileage} km · Staff→customer ${Number(staffToCustomerKm) || 0} km (internal) · Fuel ${fuelLevel}${rentAmt > 0 ? ` · Collected ${fmt(rentAmt)} rent (${rentMethod})` : ""}${depositShortfall > 0 ? ` · Collected remaining deposit ${fmt(depositShortfall)} (${depositTopUpMethod})` : ""}`)),
     };
-    onUpdateBooking(booking.id, updates);
+    handoverSavingRef.current = true;
+    try {
+      // Nothing is returned when the role isn't allowed to save.
+      if (!(await onHandover(booking.id, updates))) return;
+    } catch (err) {
+      setHandoverNotice(err.message);
+      return;
+    } finally {
+      handoverSavingRef.current = false;
+    }
     // The Rental Agreement needs mileage/fuel/condition — generate it now.
     generateRentalAgreementPdf({ ...booking, ...updates }, car);
     setShowHandover(false);
@@ -1684,7 +1700,7 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
                     </div>
                     <Btn
                       primary
-                      onClick={() => { setRentAtPickup(inv.balanceDue > 0 ? String(inv.balanceDue) : ""); setDepositTopUpMethod("Cash"); setDepositTopUpReference(""); setShowHandover(true); }}
+                      onClick={() => { if (car?.status === "Maintenance") { setHandoverNotice(maintenanceHandoverMessage()); return; } setRentAtPickup(inv.balanceDue > 0 ? String(inv.balanceDue) : ""); setDepositTopUpMethod("Cash"); setDepositTopUpReference(""); setShowHandover(true); }}
                     >
                       Complete Handover →
                     </Btn>
@@ -2870,7 +2886,7 @@ const BkPageBtn = ({ children, active, disabled, onClick }) => (
 );
 
 const Booking = ({
-  bookings = [], fleet = [], onNewBooking, onAddBooking, onUpdateBooking, onDeleteBooking, detailBookingId, onDetailBookingIdHandled, onEditBooking, onExtendBooking, onChangeCar, checkBookingConflict, selectedCar = "All Cars", selectedRange = "all", actor = "System",
+  bookings = [], fleet = [], onNewBooking, onAddBooking, onUpdateBooking, onHandover, onDeleteBooking, detailBookingId, onDetailBookingIdHandled, onEditBooking, onExtendBooking, onChangeCar, checkBookingConflict, selectedCar = "All Cars", selectedRange = "all", actor = "System",
   // Role & Permission (User Management → Role & Permission → Bookings). The
   // actual add/update/delete calls are already blocked centrally in
   // FleetOpzApp regardless of this prop — canCreate just hides the "New
@@ -3218,6 +3234,7 @@ const Booking = ({
           setActiveTab={setActiveDetailTab}
           onClose={() => setOpenDetailId(null)}
           onUpdateBooking={onUpdateBooking}
+          onHandover={onHandover}
           onEditBooking={onEditBooking}
           onExtendBooking={onExtendBooking}
           onChangeCar={canEdit ? onChangeCar : undefined}

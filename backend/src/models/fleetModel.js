@@ -99,19 +99,42 @@ async function create(car) {
   });
 }
 
+// Only Complete Maintenance (which sends completeMaintenance: true) releases a
+// car from Maintenance, and a car out on rental can't be put into it.
+async function checkMaintenanceChange(client, current, updates) {
+  if (updates.status === undefined) return;
+  const was = current.status === "Maintenance";
+  const will = updates.status === "Maintenance";
+  let message = "";
+  if (was && !will && updates.completeMaintenance !== true) {
+    message = `${current.plate} is under maintenance. Use Complete Maintenance in Fleet to release it.`;
+  } else if (!was && will) {
+    const rental = await Booking.findRentalOn(client, current.plate);
+    if (rental) message = `${current.plate} is on rental (booking ${rental.id}), so it can't be moved to Maintenance.`;
+  }
+  if (!message) return;
+  const err = new Error(message);
+  err.status = 409;
+  throw err;
+}
+
 // Partial update via read-merge-write: fetch the current car, overlay only the
 // fields the caller sent, and write the whole row back. This means an update
 // like { targetRate: 50 } changes ONLY that field and leaves maintenance dates
 // etc. intact — while an explicit { maintenanceStartDate: null } can still
 // clear a field on purpose. (A COALESCE-per-column approach can't do both.)
 async function update(plate, updates) {
-  const current = await getByPlate(plate);
-  if (!current) return null;
-  const c = { ...current, ...updates };
   // Only a cost/date change touches the purchase expense — frequent status
   // updates must not overwrite a manual edit to that expense.
   const purchaseChanged = PURCHASE_FIELDS.some((f) => f in updates);
   return db.withTransaction(async (client) => {
+    // Read under a row lock, so this write can't undo a status change (e.g. a
+    // maintenance expense) saved between the read and the write.
+    const { rows: found } = await client.query("SELECT * FROM cars WHERE plate = $1 FOR UPDATE", [plate]);
+    const current = toCar(found[0]);
+    if (!current) return null;
+    await checkMaintenanceChange(client, current, updates);
+    const c = { ...current, ...updates };
     const { rows } = await client.query(
       `UPDATE cars SET
          make = $2, model = $3, year = $4, color = $5, fuel_type = $6, transmission = $7,

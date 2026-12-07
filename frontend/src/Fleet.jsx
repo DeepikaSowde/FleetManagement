@@ -157,7 +157,8 @@ const ExpenseDrawer = ({ car, onAddExpense, onClose }) => {
     if (!date) { setError("Pick a date for this expense."); return; }
     if (typeof onAddExpense !== "function") { setError("Expense saving isn't wired up yet."); return; }
 
-    onAddExpense({ plate: car.plate, category, description: description.trim(), amount: amt, date });
+    const result = onAddExpense({ plate: car.plate, category, description: description.trim(), amount: amt, date });
+    if (result?.error) { setError(result.error); return; }
     onClose(); // save closes the drawer immediately; the page re-renders with fresh totals from props
   };
 

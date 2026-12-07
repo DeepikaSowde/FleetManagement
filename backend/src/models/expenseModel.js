@@ -1,5 +1,8 @@
 // Data-access layer for expenses (fuel, servicing, fines, etc. per car).
 const db = require("../config/db");
+const Booking = require("./bookingModel");
+
+const MAINTENANCE_CATEGORY = "Repairs & Maintenance";
 
 function toExpense(r) {
   if (!r) return null;
@@ -30,14 +33,39 @@ async function getById(id) {
 // field), defaulting only the latter to 0. toExpense() above already reads a
 // stored null back out as null; these writes previously collapsed both cases
 // to 0 via `?? 0`, which silently discarded a real pending amount on save.
-async function create(e) {
-  const { rows } = await db.query(
+async function insert(client, e) {
+  const { rows } = await client.query(
     `INSERT INTO expenses (id, plate, date, category, "desc", amount, receipt)
      VALUES ($1,$2,$3,$4,$5,$6,$7)
      RETURNING *`,
     [e.id, e.plate, e.date, e.category, e.desc ?? "", e.amount === undefined ? 0 : e.amount, e.receipt ?? false]
   );
   return toExpense(rows[0]);
+}
+
+// A "Repairs & Maintenance" expense also puts its car into Maintenance. Both
+// are written in one transaction, so neither can be saved without the other —
+// whichever screen added it, and without needing the Fleet permission. It is
+// refused for a car that is out on rental. A car already under maintenance
+// keeps its original start date and linked expense.
+async function create(e) {
+  if (e.category !== MAINTENANCE_CATEGORY || !e.plate) return insert(db, e);
+  return db.withTransaction(async (client) => {
+    await client.query("SELECT plate FROM cars WHERE plate = $1 FOR UPDATE", [e.plate]);
+    const rental = await Booking.findRentalOn(client, e.plate);
+    if (rental) {
+      const err = new Error(`${e.plate} is on rental (booking ${rental.id}), so a Repairs & Maintenance expense can't be added until it is returned.`);
+      err.status = 409;
+      throw err;
+    }
+    const expense = await insert(client, e);
+    await client.query(
+      `UPDATE cars SET status = 'Maintenance', maintenance_start_date = $2, maintenance_expense_id = $3
+        WHERE plate = $1 AND status IS DISTINCT FROM 'Maintenance'`,
+      [e.plate, e.date || new Date().toISOString().slice(0, 10), expense.id]
+    );
+    return expense;
+  });
 }
 
 // Read-merge-write so partial updates change only what was sent.

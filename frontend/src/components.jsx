@@ -229,7 +229,7 @@ export const Select = ({ label, value, onChange, options, ...p }) => (
       {...p}
     >
       <option value="">-- Select --</option>
-      {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      {options.map(o => <option key={o.value} value={o.value} disabled={o.disabled}>{o.label}</option>)}
     </select>
   </div>
 );

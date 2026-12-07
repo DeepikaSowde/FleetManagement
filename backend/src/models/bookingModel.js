@@ -271,6 +271,27 @@ async function checkCustomerIds(client, b) {
 
 const CUSTOMER_ID_FIELDS = ["ic", "license", "customerType"];
 
+// ── Maintenance ─────────────────────────────────────────────────────────────
+// A car under maintenance can't be newly booked or handed over, and a car
+// that is out with a customer can't be put under maintenance. Callers lock
+// the car row first, so these can't race each other.
+async function assertNotInMaintenance(client, plate, action) {
+  const { rows } = await client.query("SELECT status FROM cars WHERE plate = $1", [plate]);
+  if (rows[0]?.status === "Maintenance") {
+    throw badRequest(`${plate} is under maintenance, so it can't be ${action}. Choose another car, or use Complete Maintenance in Fleet first.`);
+  }
+}
+
+// The booking that has `plate` out right now (handed over, not yet returned),
+// or null — the screen's Active / Ending Today / Overdue.
+async function findRentalOn(client, plate) {
+  const { rows } = await client.query(
+    "SELECT * FROM bookings WHERE plate = $1 AND cancelled IS NOT TRUE AND force_completed IS NOT TRUE",
+    [plate]
+  );
+  return rows.map(toBooking).find((b) => b.handoverAt && !b.mileageIn) || null;
+}
+
 async function create(b) {
   validateMileage(b);
   validateStaffToCustomerKm(b);
@@ -282,6 +303,7 @@ async function create(b) {
     if (!b.cancelled && !b.forceCompleted) await checkCustomerIds(client, b);
     if (!b.cancelled) {
       await lockCars(client, [b.plate]);
+      if (!b.forceCompleted) await assertNotInMaintenance(client, b.plate, "booked");
       const [from, to] = currentCarWindow(b);
       const other = await findConflict(client, b.plate, from, to, b.id);
       if (other) throw conflictError(b.plate, other);
@@ -397,6 +419,10 @@ async function update(id, updates) {
       throw err;
     }
     const merged = { ...current, ...patch, id };
+    // Vehicle Handover — the moment a booking first gets a handoverAt.
+    if (!isBlank(patch.handoverAt) && !current.handoverAt) {
+      await assertNotInMaintenance(client, merged.plate, "handed over");
+    }
     // Validated on the MERGED record, not just this patch — a request that
     // only sends customerReturnMileage is still floored against
     // startingMileage/staffToCustomerKm captured at handover, already on file.
@@ -640,4 +666,4 @@ async function plateHasBookings(client, plate) {
   return rows.length > 0;
 }
 
-module.exports = { getAll, getById, create, update, changeCar, remove, plateHasBookings };
+module.exports = { getAll, getById, create, update, changeCar, remove, plateHasBookings, findRentalOn };

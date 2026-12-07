@@ -106,8 +106,8 @@ const nowStamp = () => {
 // Customer form stay identical. (CONTACT_COUNTRY_CODES, contactDigitsRequired,
 // etc. are imported at the top of this file.)
 
-const CALENDAR_STATUS_BG = { Available: "#dcfce7", "On Rental": "#ffedd5", "Ending Today": "#ffedd5" };
-const CALENDAR_STATUS_TEXT = { Available: "#166534", "On Rental": "#9a3412", "Ending Today": "#9a3412" };
+const CALENDAR_STATUS_BG = { Available: "#dcfce7", "On Rental": "#ffedd5", "Ending Today": "#ffedd5", Maintenance: "#fef3c7" };
+const CALENDAR_STATUS_TEXT = { Available: "#166534", "On Rental": "#9a3412", "Ending Today": "#9a3412", Maintenance: "#92400e" };
 const CALENDAR_WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
 const toISODate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
@@ -278,13 +278,12 @@ const SingleDateCalendar = ({ car, bookings, label, selectedDate, minDate, onSel
   };
 
   const isPast = (d) => d < today;
-  // Maintenance is not a booking-flow concept — any day the underlying
-  // timeline marks as Maintenance is just treated as unavailable, same as
-  // On Rental, so no Maintenance-specific status/color/label exists here.
+  // A car under maintenance is unavailable on every day from today on, however
+  // far ahead (the timeline only projects 120 days) — until it is completed.
   const getStatus = (d) => {
     if (isPast(d)) return "Past";
-    const raw = statusByDate[toISODate(d)] || "Available";
-    return raw === "Maintenance" ? "On Rental" : raw;
+    if (car.status === "Maintenance") return "Maintenance";
+    return statusByDate[toISODate(d)] || "Available";
   };
   const isAvailableDay = (d) => !isPast(d) && getStatus(d) === "Available";
   const isBeforeMin = (d) => minDate && toISODate(d) < minDate;
@@ -438,7 +437,7 @@ const SingleDateCalendar = ({ car, bookings, label, selectedDate, minDate, onSel
 
       {/* Legend — kept for the availability meaning, condensed */}
       <div style={{ display: "flex", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
-        {["Available", "On Rental"].map(s => (
+        {["Available", "On Rental", ...(car.status === "Maintenance" ? ["Maintenance"] : [])].map(s => (
           <div key={s} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 9, color: C.textSec }}>
             <span style={{ width: 8, height: 8, borderRadius: 2, background: CALENDAR_STATUS_BG[s], border: `1px solid ${CALENDAR_STATUS_TEXT[s]}22`, display: "inline-block" }} />
             {s}
@@ -610,6 +609,7 @@ export default function FleetOpzApp() {
   const gDeleteFleet = guarded("Fleet", "delete", fleetData.deleteFleet);
   const gAddBooking = guarded("Bookings", "create", fleetData.addBooking);
   const gUpdateBooking = guarded("Bookings", "edit", fleetData.updateBooking);
+  const gHandoverBooking = guarded("Bookings", "edit", fleetData.handoverBooking);
   const gDeleteBooking = guarded("Bookings", "delete", fleetData.deleteBooking);
   const gSaveCustomer = guarded("Customers", "create", fleetData.saveCustomer);
   const gUpdateCustomer = guarded("Customers", "edit", fleetData.updateCustomer);
@@ -1773,6 +1773,7 @@ export default function FleetOpzApp() {
         onNewBooking={openNewBookingModal}
         onAddBooking={gAddBooking}
         onUpdateBooking={gUpdateBooking}
+        onHandover={gHandoverBooking}
         onDeleteBooking={gDeleteBooking}
         canCreate={can("Bookings", "create")}
         canEdit={can("Bookings", "edit")}
@@ -2358,8 +2359,9 @@ export default function FleetOpzApp() {
   // Agreement immediately (no extra click needed) — same fields/behavior the
   // old standalone handover modal used, just triggered from here instead.
   // Completed/Closed status derivation and payment logic are untouched.
-  const handleCompleteHandover = () => {
-    if (!editingBookingId) return;
+  const handoverSavingRef = useRef(false);
+  const handleCompleteHandover = async () => {
+    if (!editingBookingId || handoverSavingRef.current) return;
     if (!can("Bookings", "edit")) {
       setWizardNotice("Your role does not have edit access to Bookings.");
       return;
@@ -2369,6 +2371,19 @@ export default function FleetOpzApp() {
     if (Object.keys(errors).length) return;
     const original = fleetData.bookings.find(b => b.id === editingBookingId);
     const car = fleetData.fleet.find(c => c.plate === newBookingData.plate);
+    // Handover records the SAVED booking's car, while the Agreement is built
+    // from the car chosen here — neither may be under maintenance.
+    const inMaintenance = (plate) => fleetData.fleet.find(c => c.plate === plate)?.status === "Maintenance";
+    if (inMaintenance(original?.plate)) {
+      setWizardNotice(newBookingData.plate !== original.plate
+        ? `${original.plate} is under maintenance. Press Save Changes to move this booking to ${newBookingData.plate} first, then complete the handover.`
+        : `${original.plate} is under maintenance, so it can't be handed over. Choose another car and Save Changes first, or use Complete Maintenance in Fleet.`);
+      return;
+    }
+    if (inMaintenance(newBookingData.plate)) {
+      setWizardNotice(`${newBookingData.plate} is under maintenance, so it can't be handed over.`);
+      return;
+    }
     const updates = {
       status: "Active",
       startingMileage: newBookingData.startingMileage,
@@ -2377,11 +2392,18 @@ export default function FleetOpzApp() {
       vehicleCondition: newBookingData.vehicleCondition,
       handoverAt: new Date().toISOString(),
     };
-    fleetData.updateBooking(editingBookingId, updates);
+    handoverSavingRef.current = true;
+    try {
+      await fleetData.handoverBooking(editingBookingId, updates);
+    } catch (err) {
+      setWizardNotice(err.message);
+      return;
+    } finally {
+      handoverSavingRef.current = false;
+    }
     // The Rental Agreement is generated right here, for the first time —
     // never at booking creation — since it needs the mileage/fuel/condition
-    // just captured above. Built from the merged booking locally since
-    // updateBooking's state update isn't synchronous.
+    // just captured above, and only once the server has accepted the handover.
     generateRentalAgreementPdf({ ...original, ...updates }, car);
     closeNewBookingModal();
     setActive("bookings");
@@ -2898,7 +2920,10 @@ export default function FleetOpzApp() {
                     }}
                     options={
                       fleetData.fleet.length > 0
-                        ? fleetData.fleet.map(c => ({ value: c.plate, label: c.plate }))
+                        // A car under maintenance can't be picked for a new booking.
+                        ? fleetData.fleet.map(c => (!editingBookingId && c.status === "Maintenance"
+                          ? { value: c.plate, label: `${c.plate} — under maintenance`, disabled: true }
+                          : { value: c.plate, label: c.plate }))
                         : [{ value: "", label: "No cars in fleet" }]
                     }
                   />
@@ -3029,7 +3054,11 @@ export default function FleetOpzApp() {
                         ) : (
                           <SingleDateCalendar
                             label="Return Date"
-                            car={fleetData.fleet.find(c => c.plate === newBookingData.plate)}
+                            // Extend carries no Maintenance restriction.
+                            car={(() => {
+                              const c = fleetData.fleet.find(x => x.plate === newBookingData.plate);
+                              return extendMode && c?.status === "Maintenance" ? { ...c, status: "Available" } : c;
+                            })()}
                             bookings={calendarBookings}
                             allowPast={!!editingBookingId}
                             selectedDate={newBookingData.returnDate}

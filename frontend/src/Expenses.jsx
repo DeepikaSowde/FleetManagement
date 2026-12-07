@@ -263,7 +263,8 @@ const Expenses = ({ expenses = [], fleet = [], onAddExpense, onUpdateExpense, on
     const desc = isExternalPickup && newExpense.paidTo.trim()
       ? `Paid to ${newExpense.paidTo.trim()}${newExpense.desc.trim() ? ` — ${newExpense.desc.trim()}` : ""}` : newExpense.desc;
     const amount = newExpense.amount === "" ? null : parseFloat(newExpense.amount);
-    onAddExpense({ ...newExpense, desc, amount });
+    const result = onAddExpense({ ...newExpense, desc, amount });
+    if (result?.error) { alert(result.error); return; }
     setNewExpense({ plate: "", date: "", category: "", desc: "", amount: "", receipt: false, paidTo: "" });
     setShowForm(false);
   };
