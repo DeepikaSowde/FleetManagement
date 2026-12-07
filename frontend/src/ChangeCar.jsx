@@ -359,7 +359,8 @@ export default function ChangeCar({ booking, fleet, checkBookingConflict, onSave
           <>
             {row(`${booking.plate} — days (swap day not counted)`, `${pricing.oldDays} day${pricing.oldDays === 1 ? "" : "s"} · ${money(pricing.oldRentalShare)}`)}
             {row(`${newPlate} — days (from swap day)`, `${pricing.newDays} day${pricing.newDays === 1 ? "" : "s"}`)}
-            {row(pricing.rateAdjustment > 0 ? "Upgrade charge" : pricing.rateAdjustment < 0 ? "Downgrade credit" : "Rate difference", pricing.rateAdjustment === 0 ? "None" : `${money(pricing.rateAdjustment)}${Number(booking.vatRate) ? ` + ${booking.vatRate}% VAT` : ""}`)}
+            {pricing.priceDays !== pricing.newDays && row("Price difference counted on", `${pricing.priceDays} booked day${pricing.priceDays === 1 ? "" : "s"}`)}
+            {row(pricing.rateAdjustment > 0 ? "Upgrade charge" : pricing.rateAdjustment < 0 ? "Downgrade credit" : "Rate difference", pricing.rateAdjustment === 0 ? "None" : `${money(pricing.rateAdjustment)}${Number(booking.vatRate) ? " (no VAT)" : ""}`)}
           </>
         ) : (
           <div style={{ fontSize: 11.5, color: C.textMuted }}>Monthly contract: {rateMode === "new" ? "the new rate applies to every month not yet collected." : "the rent schedule stays as it is."}</div>
@@ -373,7 +374,7 @@ export default function ChangeCar({ booking, fleet, checkBookingConflict, onSave
         <div style={{ fontSize: 12.5, fontWeight: 700, color: C.navy, marginBottom: 6 }}>Summary of this change</div>
         {pricing.newCharges.length === 0 && <div style={{ fontSize: 11.5, color: C.textMuted }}>No charges — the price doesn't change.</div>}
         {pricing.newCharges.map((c) => row(c.label, `${money(c.amount)}${c.taxable && Number(booking.vatRate) ? " + VAT" : ""}`))}
-        {pricing.newCharges.length > 0 && row(`Total for this change${Number(booking.vatRate) ? ` (incl. ${booking.vatRate}% VAT)` : ""}`, money(pricing.swapTotal), true)}
+        {pricing.newCharges.length > 0 && row(`Total for this change${Number(booking.vatRate) && pricing.newCharges.some((c) => c.taxable) ? ` (incl. ${booking.vatRate}% VAT)` : ""}`, money(pricing.swapTotal), true)}
       </div>
 
       {pricing.amountDue > 0 && (

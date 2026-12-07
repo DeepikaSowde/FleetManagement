@@ -12,9 +12,11 @@
 //  • Rate: staff choose "same rate" (the price doesn't change) or "new car's
 //    rate" (the new car's remaining days are re-priced at its rate). The
 //    difference is an upgrade charge (collected at the swap) or a downgrade
-//    credit (refunded if already paid). It is the difference in daily rate
-//    only: an early or late handover never adds or removes rental charge. Same rate onto a dearer car is a free
-//    upgrade and needs an approver's name.
+//    credit (refunded if already paid). It is the difference in daily rate on
+//    the BOOKED days from the swap on (a swap before the booked Pickup counts
+//    every booked day), so days from an early handover never add to it. No VAT
+//    is added to or credited on this difference. Same rate onto a dearer car is
+//    a free upgrade and needs an approver's name.
 //  • Old car's fuel / mileage / damage charges and an optional swap fee are
 //    charged at the swap.
 //  • Deposit stays; an optional top-up can be collected. Nothing is refunded
@@ -62,6 +64,10 @@ export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRa
   const curFrom = b.currentCarFrom || rentalStartOf(b);
   const oldDays = calendarDaysBetween(curFrom, swapAt);
   const newDays = calendarDaysBetween(swapAt, b.end);
+  // The price difference is counted on booked dates only. newDays above stays
+  // the days shown for the new car.
+  const beforePickup = !!swapAt && String(swapAt).slice(0, 10) < String(b.start).slice(0, 10);
+  const priceDays = beforePickup ? calendarDaysBetween(b.start, b.end) : newDays;
   // The rate the booking is really on now (a typed Total Rental Amount counts,
   // not just the car's suggested rate). Daily bookings only.
   const current = segmentRateOf(b, (b.carHistory || []).length);
@@ -95,11 +101,16 @@ export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRa
       ? Math.min(oldDays * perDay, value)
       : totalDays > 0 ? (value * oldDays) / totalDays : 0);
     // Only the difference between the agreed daily rate and the new one is
-    // charged or credited. A credit never exceeds what is left of the rental
-    // for the new car.
+    // charged or credited. A credit never exceeds the rental on the booking.
     rateAdjustment = rateMode === "new"
-      ? round2(Math.max((rateForNew - perDay) * newDays, oldRentalShare - value))
+      ? round2(Math.max((rateForNew - perDay) * priceDays, -value))
       : 0;
+    // After an early handover the old car's days can cover the whole rental. A
+    // credit then comes out of the old car's share, so the new car's earning
+    // never goes below zero.
+    if (value + rateAdjustment < oldRentalShare) {
+      oldRentalShare = round2(Math.max(0, value - priceDays * perDay));
+    }
     if (rateAdjustment !== 0) {
       newCharges.push({
         id: stamp("rate"),
@@ -107,9 +118,9 @@ export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRa
         kind: "rate_adjustment",
         // Plain ASCII on purpose: this label is printed on the Invoice and the
         // Vehicle Change Slip, whose PDF font has no arrow glyph.
-        label: `Vehicle change ${rateAdjustment > 0 ? "upgrade" : "downgrade"} (${b.plate} to ${newCar?.plate || "new car"}, ${newDays} day${newDays === 1 ? "" : "s"} at ${round2(rateForNew)}/day)`,
+        label: `Vehicle change ${rateAdjustment > 0 ? "upgrade" : "downgrade"} (${b.plate} to ${newCar?.plate || "new car"}, ${priceDays} day${priceDays === 1 ? "" : "s"} at ${round2(rateForNew)}/day)`,
         amount: rateAdjustment,
-        taxable: true,
+        taxable: false,
         origin: "swap",
         addedAt: at,
         by: actor,
@@ -146,7 +157,7 @@ export const computeSwapPricing = ({ booking: b, newCar, swapAt, rateMode, newRa
   const freeUpgrade = !isMonthly && rateMode === "same" && newCarRate > currentRate;
 
   return {
-    isMonthly, oldDays, newDays, currentRate, newRate: rateForNew,
+    isMonthly, oldDays, newDays, priceDays, currentRate, newRate: rateForNew,
     oldRentalShare, rateAdjustment, newCharges, swapTotal,
     amountDue, refundDue, freeUpgrade, rentSchedule,
   };
