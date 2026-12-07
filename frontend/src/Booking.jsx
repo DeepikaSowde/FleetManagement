@@ -2865,11 +2865,14 @@ const CarHistory = ({ booking, fleet }) => {
   );
 };
 
+// A finished or cancelled booking is a record: it can be viewed, not edited.
+export const isEditLocked = (booking) => ["Completed", "Closed", "Cancelled"].includes(booking?.status);
+
 // Compact rounded-square icon action button used in the Bookings list/grid rows.
-const IconBtn = ({ children, title, color, testid, onClick }) => (
-  <button data-testid={testid} title={title} onClick={onClick} style={{
+const IconBtn = ({ children, title, color, testid, onClick, disabled }) => (
+  <button data-testid={testid} title={title} onClick={onClick} disabled={disabled} style={{
     width: 32, height: 32, display: "inline-flex", alignItems: "center", justifyContent: "center",
-    borderRadius: 8, cursor: "pointer", fontSize: 13, lineHeight: 1,
+    borderRadius: 8, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.35 : 1, fontSize: 13, lineHeight: 1,
     background: `${color}14`, border: `1px solid ${color}33`, color,
   }}>{children}</button>
 );
@@ -3159,7 +3162,7 @@ const Booking = ({
                   <td style={{ padding: "9px 14px" }} onClick={(e) => e.stopPropagation()}>
                     <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
                       <IconBtn testid="booking-row-view" title="View booking" color={C.green} onClick={() => { setOpenDetailId(b.id); setActiveDetailTab("Overview"); }}>👁</IconBtn>
-                      <IconBtn testid="booking-row-edit" title="Edit booking" color={C.green} onClick={() => onEditBooking?.(b)}>✏️</IconBtn>
+                      <IconBtn testid="booking-row-edit" title={isEditLocked(b) ? `${b.status} bookings can't be edited` : "Edit booking"} color={C.green} disabled={isEditLocked(b)} onClick={() => onEditBooking?.(b)}>✏️</IconBtn>
                     </div>
                   </td>
                 </tr>
@@ -3189,7 +3192,7 @@ const Booking = ({
                     <div style={{ ...mono, fontSize: 13, fontWeight: 700, color: C.teal }}>{fmt(total)}<span style={{ fontSize: 10, color: C.textMuted, fontWeight: 400 }}> · {bookingDurationOf(b).listCount}{bookingDurationOf(b).unit === "day" ? "d" : ""}</span></div>
                     <div style={{ display: "flex", gap: 6 }} onClick={(e) => e.stopPropagation()}>
                       <IconBtn testid="booking-row-view" title="View booking" color={C.green} onClick={() => { setOpenDetailId(b.id); setActiveDetailTab("Overview"); }}>👁</IconBtn>
-                      <IconBtn testid="booking-row-edit" title="Edit booking" color={C.green} onClick={() => onEditBooking?.(b)}>✏️</IconBtn>
+                      <IconBtn testid="booking-row-edit" title={isEditLocked(b) ? `${b.status} bookings can't be edited` : "Edit booking"} color={C.green} disabled={isEditLocked(b)} onClick={() => onEditBooking?.(b)}>✏️</IconBtn>
                     </div>
                   </div>
                 </div>

@@ -24,7 +24,7 @@ import Dashboard from "./Dashboard";
 import Fleet from "./Fleet";
 import CarAvailability from "./CarAvailability";
 import Investors from "./Investors";
-import Booking, { CHARGE_TYPES } from "./Booking";
+import Booking, { CHARGE_TYPES, isEditLocked } from "./Booking";
 import { computeMileageSplit, MAX_ODOMETER_KM } from "./mileage";
 import Customers from "./Customers";
 import TodayOperations from "./TodayOperations";
@@ -1537,6 +1537,7 @@ export default function FleetOpzApp() {
   // they're auto-filled from the same car's last returned booking via
   // getPreviousMileageFuel — either way they stay fully editable.
   const openEditBookingModal = (booking) => {
+    if (isEditLocked(booking)) return;
     // Editing an existing booking loads its saved Total Rental Amount — treat it
     // as user-set so the pre-fill sync never overwrites it with the suggested total.
     rentalPrefillEditedRef.current = true;
