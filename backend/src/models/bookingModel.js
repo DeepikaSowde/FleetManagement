@@ -482,6 +482,9 @@ const badRequest = (message) => Object.assign(new Error(message), { status: 400 
 const isBlank = (v) => v === undefined || v === null || String(v).trim() === "";
 const num = (v) => (isBlank(v) ? NaN : Number(v));
 
+// Fullest first, as on screen.
+const FUEL_LEVELS = ["Full", "3/4", "1/2", "1/4", "Empty"];
+
 function cleanSwapCharges(list) {
   if (list === undefined) return [];
   if (!Array.isArray(list)) throw badRequest("charges must be a list.");
@@ -591,6 +594,14 @@ async function changeCar(id, body, actor) {
     const handoverOdo = (Number(current.startingMileage) || 0) + (Number(current.staffToCustomerKm) || 0);
     if (oldReturnOdo < handoverOdo) {
       throw badRequest(`The old car's return odometer must be at least ${handoverOdo} km (its odometer at handover).`);
+    }
+
+    // Same rule as Vehicle Return: less fuel than at handover needs a charge.
+    const handoverFuel = current.fuelLevel || "Full";
+    const handoverFuelIdx = FUEL_LEVELS.indexOf(handoverFuel);
+    if (handoverFuelIdx !== -1 && FUEL_LEVELS.indexOf(body.oldReturnFuel) > handoverFuelIdx
+      && !charges.some((c) => c.type === "fuel_shortfall" && c.amount > 0)) {
+      throw badRequest(`Fuel at return (${body.oldReturnFuel}) is lower than at handover (${handoverFuel}). Add a Fuel Shortfall charge.`);
     }
 
     const { rows: carRows } = await client.query("SELECT plate, status, coe, insurance_expiry FROM cars WHERE plate = $1", [newPlate]);

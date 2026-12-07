@@ -93,6 +93,12 @@ export default function ChangeCar({ booking, fleet, checkBookingConflict, onSave
   const handoverOdo = (Number(booking.startingMileage) || 0) + (Number(booking.staffToCustomerKm) || 0);
   const currentFrom = booking.currentCarFrom || rentalStartOf(booking);
   const newCar = fleet.find((c) => c.plate === newPlate);
+  // Same rule as Vehicle Return: less fuel than at handover needs a fuel
+  // charge, typed by staff.
+  const handoverFuel = booking.fuelLevel || "Full";
+  const handoverFuelIdx = FUEL_LEVELS.indexOf(handoverFuel);
+  const fuelChargeRequired = handoverFuelIdx !== -1 && FUEL_LEVELS.indexOf(oldReturnFuel) > handoverFuelIdx;
+  const fuelChargeMissing = fuelChargeRequired && !oldCharges.some((c) => c.type === "fuel_shortfall" && Number(c.amount) > 0);
 
   // Every other car, with why it can't be picked (if it can't). Only cars
   // free from the swap time to the booking's return can be chosen.
@@ -123,7 +129,8 @@ export default function ChangeCar({ booking, fleet, checkBookingConflict, onSave
       if (oldReturnOdo === "" || isNaN(Number(oldReturnOdo))) return `Enter ${booking.plate}'s odometer at return.`;
       if (Number(oldReturnOdo) < handoverOdo) return `${booking.plate}'s return odometer must be at least ${handoverOdo.toLocaleString()} km (its odometer at handover).`;
       if (Number(oldReturnOdo) > MAX_ODOMETER_KM) return `Odometer can't exceed ${MAX_ODOMETER_KM.toLocaleString()} km.`;
-      if (oldCharges.some((c) => !c.type || !(Number(c.amount) > 0))) return "Each charge needs a type and an amount above 0 (remove empty ones).";
+      if (fuelChargeMissing) return `Fuel at Return (${oldReturnFuel}) is lower than at handover (${handoverFuel}). Add a Fuel Shortfall charge with its amount before continuing.`;
+      if (oldCharges.some((c) => !c.type ||!(Number(c.amount) > 0))) return "Each charge needs a type and an amount above 0 (remove empty ones).";
     }
     if (i === 1) {
       if (!newPlate) return "Choose the new car.";
@@ -250,6 +257,7 @@ export default function ChangeCar({ booking, fleet, checkBookingConflict, onSave
             <select value={oldReturnFuel} onChange={(e) => setOldReturnFuel(e.target.value)} style={inputStyle}>
               {FUEL_LEVELS.map((f) => <option key={f}>{f}</option>)}
             </select>
+            {fuelChargeMissing && <div style={{ fontSize: 10.5, color: C.red, marginTop: 3 }}>Fuel charge required — add a Fuel Shortfall charge below</div>}
           </Field>
         </div>
         <div style={{ marginTop: 12 }}>
