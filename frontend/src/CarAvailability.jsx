@@ -384,8 +384,12 @@ export default function CarAvailability({ fleet = [], bookings, checkBookingConf
 
   // The exact period to check, or null until it's complete and valid. Same-day
   // periods are fine as long as the return time is after the pickup time.
+  // With only the pickup day clicked, choosing a return time means a same-day
+  // rental — no second click needed. rangeEnd stays unset, so clicking a later
+  // day still makes that the return day.
+  const returnDay = rangeEnd || (returnTime ? rangeStart : null);
   const pickupAt = rangeStart && pickupTime ? combineDateTime(rangeStart, pickupTime) : "";
-  const returnAt = rangeEnd && returnTime ? combineDateTime(rangeEnd, returnTime) : "";
+  const returnAt = returnDay && returnTime ? combineDateTime(returnDay, returnTime) : "";
   const nowMinute = new Date(); nowMinute.setSeconds(0, 0);
   const periodError =
     pickupAt && new Date(pickupAt) < nowMinute ? "Pickup time can't be earlier than the current time."
@@ -410,13 +414,13 @@ export default function CarAvailability({ fleet = [], bookings, checkBookingConf
   const availableCars = useMemo(() => {
     if (!range) return [];
     return fleet
-      .filter(car => !carRestriction(car, rangeEnd) && isFreeForRange(car.plate, range, ctx))
+      .filter(car => !carRestriction(car, returnDay) && isFreeForRange(car.plate, range, ctx))
       .map(car => {
         const run = continuousAvailability(car.plate, rangeStart, ctx);
         return { car, freeDays: run.days, freeUntil: run.until };
       })
       .sort((a, b) => b.freeDays - a.freeDays);
-  }, [range, rangeStart, rangeEnd, fleet, bookings]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [range, rangeStart, returnDay, fleet, bookings]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const bookCar = (plate) => onBookCar && onBookCar(plate, range?.start || "", range?.end || "");
   const showOnCalendar = (car) => {
@@ -431,13 +435,13 @@ export default function CarAvailability({ fleet = [], bookings, checkBookingConf
   // insurance), booked, or available.
   const periodStatusOf = (car) => {
     if (!range) return null;
-    const restriction = carRestriction(car, rangeEnd);
+    const restriction = carRestriction(car, returnDay);
     if (restriction) return { status: "restricted", label: restriction };
     return { status: isFreeForRange(car.plate, range, ctx) ? "available" : "booked" };
   };
   const selectedCarState = selectedCar ? periodStatusOf(selectedCar) : null;
   const selectedCarPeriod = selectedCarState?.status || null;
-  const periodText = range ? `${fmtShort(rangeStart)} ${fmt12(pickupTime)} – ${fmtShort(rangeEnd)} ${fmt12(returnTime)}` : "";
+  const periodText = range ? `${fmtShort(rangeStart)} ${fmt12(pickupTime)} – ${fmtShort(returnDay)} ${fmt12(returnTime)}` : "";
 
   // Live search across car name/model, plate, and brand — applied to both the
   // Available results and the Fleet list. Empty query matches everything.
@@ -494,7 +498,7 @@ export default function CarAvailability({ fleet = [], bookings, checkBookingConf
               </div>
               <div style={{ flex: "1 1 150px", background: G.primarySofter, borderRadius: 10, padding: "8px 12px" }}>
                 <div style={{ fontSize: 10.5, fontWeight: 700, color: G.textMuted, textTransform: "uppercase", letterSpacing: 0.4 }}>Return</div>
-                <div style={{ fontSize: 13.5, fontWeight: 800, color: rangeEnd ? G.ink : G.textMuted }}>{rangeEnd ? fmtNice(rangeEnd) : "Pick a day"}</div>
+                <div style={{ fontSize: 13.5, fontWeight: 800, color: returnDay ? G.ink : G.textMuted }}>{returnDay ? fmtNice(returnDay) : "Pick a day"}</div>
                 <TimeSelect12h testid="ca-return-time" onChange={setReturnTime} />
               </div>
               {duration && duration.units > 0 && (
@@ -513,7 +517,7 @@ export default function CarAvailability({ fleet = [], bookings, checkBookingConf
             monthCursor={monthCursor}
             onShiftMonth={shiftMonth}
             rangeStart={rangeStart}
-            rangeEnd={rangeEnd}
+            rangeEnd={returnDay}
             onDayClick={onDayClick}
             selectedCar={selectedCar}
             ctx={ctx}
