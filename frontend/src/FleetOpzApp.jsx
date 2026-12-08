@@ -2372,17 +2372,16 @@ export default function FleetOpzApp() {
     if (Object.keys(errors).length) return;
     const original = fleetData.bookings.find(b => b.id === editingBookingId);
     const car = fleetData.fleet.find(c => c.plate === newBookingData.plate);
-    // Handover records the SAVED booking's car, while the Agreement is built
-    // from the car chosen here — neither may be under maintenance.
-    const inMaintenance = (plate) => fleetData.fleet.find(c => c.plate === plate)?.status === "Maintenance";
-    if (inMaintenance(original?.plate)) {
-      setWizardNotice(newBookingData.plate !== original.plate
-        ? `${original.plate} is under maintenance. Press Save Changes to move this booking to ${newBookingData.plate} first, then complete the handover.`
-        : `${original.plate} is under maintenance, so it can't be handed over. Choose another car and Save Changes first, or use Complete Maintenance in Fleet.`);
+    // Handover records the SAVED booking's car — it doesn't save the wizard's
+    // other fields. A car change must go through Save Changes (which checks the
+    // new car's dates and price) first, or the booking would keep the old car
+    // while the Agreement showed the new one.
+    if (original && newBookingData.plate !== original.plate) {
+      setWizardNotice(`The car change from ${original.plate} to ${newBookingData.plate} isn't saved yet. Press Save Changes first, then complete the handover.`);
       return;
     }
-    if (inMaintenance(newBookingData.plate)) {
-      setWizardNotice(`${newBookingData.plate} is under maintenance, so it can't be handed over.`);
+    if (car?.status === "Maintenance") {
+      setWizardNotice(`${car.plate} is under maintenance, so it can't be handed over. Choose another car and Save Changes first, or use Complete Maintenance in Fleet.`);
       return;
     }
     const updates = {
