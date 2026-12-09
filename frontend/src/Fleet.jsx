@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from "react";
 import { C, mono, fmt, totalInv, daysUntil, generateTargetOptions, purchaseAfterCoe, PURCHASE_AFTER_COE_MESSAGE } from "./theme";
 import { DATE_MIN, DATE_MAX } from "./validation";
+import { singaporeToday } from "./maintenanceStart";
 import { fleetDisplayStatus } from "./useFleetData";
 import { Card, CardHeader, Btn, StatusTag, PlateBadge, SectionTitle } from "./components";
 import AddCarWizard from "./AddCarWizard";
@@ -141,7 +142,7 @@ const ExpenseDrawer = ({ car, onAddExpense, onClose }) => {
   const [category, setCategory] = useState(EXPENSE_CATEGORIES[0]);
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(singaporeToday);
   const [error, setError] = useState("");
 
   // Repairs & Maintenance may be logged with the cost still unknown — the

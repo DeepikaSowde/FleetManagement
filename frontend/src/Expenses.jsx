@@ -6,6 +6,7 @@ import {
 import { C, mono, fmt } from "./theme";
 import { Card, CardHeader, Btn, Badge, PlateBadge, Pagination } from "./components";
 import { DATE_MIN, DATE_MAX } from "./validation";
+import { singaporeToday, startsMaintenance } from "./maintenanceStart";
 
 // Categories from RDK Trading's real ledger (RDK_Car Rental_Database.xlsx).
 const CATEGORIES = [
@@ -252,6 +253,13 @@ const Expenses = ({ expenses = [], fleet = [], onAddExpense, onUpdateExpense, on
   // amount gets confirmed later via Fleet's Complete Maintenance action, which
   // updates this same expense record. Every other category still needs a
   // real amount up front.
+  // An entry that would start maintenance gets today's date if none is chosen yet.
+  const changeEntry = (changes) => {
+    const next = { ...newExpense, ...changes };
+    if (!next.date && startsMaintenance(next.category, fleet.find((c) => c.plate === next.plate))) next.date = singaporeToday();
+    setNewExpense(next);
+  };
+
   const handleAddExpense = () => {
     const isMaintenance = newExpense.category === "Repairs & Maintenance";
     if (!newExpense.plate || !newExpense.date || !newExpense.category || (!isMaintenance && !newExpense.amount)) {
@@ -309,7 +317,7 @@ const Expenses = ({ expenses = [], fleet = [], onAddExpense, onUpdateExpense, on
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12, marginBottom: 12 }}>
               <div>
                 <div style={fieldLabel}>Car (Plate)</div>
-                <select id="expense-plate" value={newExpense.plate} onChange={e => setNewExpense({ ...newExpense, plate: e.target.value })} style={fieldInput}>
+                <select id="expense-plate" value={newExpense.plate} onChange={e => changeEntry({ plate: e.target.value })} style={fieldInput}>
                   <option value="">-- Select --</option>
                   <option value="General">General / Overhead (no vehicle)</option>
                   {fleet.map(c => <option key={c.plate} value={c.plate}>{c.plate}</option>)}
@@ -318,7 +326,7 @@ const Expenses = ({ expenses = [], fleet = [], onAddExpense, onUpdateExpense, on
               <div><div style={fieldLabel}>Date</div><input id="expense-date" type="date" value={newExpense.date} onChange={e => setNewExpense({ ...newExpense, date: e.target.value })} min={DATE_MIN} max={DATE_MAX} style={fieldInput} /></div>
               <div>
                 <div style={fieldLabel}>Category</div>
-                <select id="expense-category" value={newExpense.category} onChange={e => setNewExpense({ ...newExpense, category: e.target.value })} style={fieldInput}>
+                <select id="expense-category" value={newExpense.category} onChange={e => changeEntry({ category: e.target.value })} style={fieldInput}>
                   <option value="">-- Select --</option>
                   {CATEGORIES.map((cat) => <option key={cat} value={cat}>{cat}</option>)}
                 </select>

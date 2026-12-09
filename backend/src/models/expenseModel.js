@@ -1,6 +1,7 @@
 // Data-access layer for expenses (fuel, servicing, fines, etc. per car).
 const db = require("../config/db");
 const Booking = require("./bookingModel");
+const { singaporeToday, checkMaintenanceStartDate } = require("../utils/maintenanceDate");
 
 const MAINTENANCE_CATEGORY = "Repairs & Maintenance";
 
@@ -47,22 +48,27 @@ async function insert(client, e) {
 // are written in one transaction, so neither can be saved without the other —
 // whichever screen added it, and without needing the Fleet permission. It is
 // refused for a car that is out on rental. A car already under maintenance
-// keeps its original start date and linked expense.
+// keeps its original start date and linked expense. A past start date is
+// accepted only if the car was free for that whole day (utils/maintenanceDate).
 async function create(e) {
   if (e.category !== MAINTENANCE_CATEGORY || !e.plate) return insert(db, e);
   return db.withTransaction(async (client) => {
-    await client.query("SELECT plate FROM cars WHERE plate = $1 FOR UPDATE", [e.plate]);
+    const { rows: cars } = await client.query("SELECT status FROM cars WHERE plate = $1 FOR UPDATE", [e.plate]);
     const rental = await Booking.findRentalOn(client, e.plate);
     if (rental) {
       const err = new Error(`${e.plate} is on rental (booking ${rental.id}), so a Repairs & Maintenance expense can't be added until it is returned.`);
       err.status = 409;
       throw err;
     }
+    const startDate = e.date || singaporeToday();
+    if (cars[0] && cars[0].status !== "Maintenance") {
+      checkMaintenanceStartDate(await Booking.forPlate(client, e.plate), e.plate, startDate);
+    }
     const expense = await insert(client, e);
     await client.query(
       `UPDATE cars SET status = 'Maintenance', maintenance_start_date = $2, maintenance_expense_id = $3
         WHERE plate = $1 AND status IS DISTINCT FROM 'Maintenance'`,
-      [e.plate, e.date || new Date().toISOString().slice(0, 10), expense.id]
+      [e.plate, startDate, expense.id]
     );
     return expense;
   });

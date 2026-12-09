@@ -292,6 +292,16 @@ async function findRentalOn(client, plate) {
   return rows.map(toBooking).find((b) => b.handoverAt && !b.mileageIn) || null;
 }
 
+// Every booking that ever held `plate` (as its car now, or a car it changed
+// away from) — for the Maintenance Start Date check.
+async function forPlate(client, plate) {
+  const { rows } = await client.query(
+    `SELECT * FROM bookings WHERE plate = $1 OR details->'carHistory' @> $2::jsonb`,
+    [plate, JSON.stringify([{ plate }])]
+  );
+  return rows.map(toBooking);
+}
+
 async function create(b) {
   validateMileage(b);
   validateStaffToCustomerKm(b);
@@ -677,4 +687,4 @@ async function plateHasBookings(client, plate) {
   return rows.length > 0;
 }
 
-module.exports = { getAll, getById, create, update, changeCar, remove, plateHasBookings, findRentalOn };
+module.exports = { getAll, getById, create, update, changeCar, remove, plateHasBookings, findRentalOn, forPlate };

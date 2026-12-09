@@ -3,6 +3,7 @@ import { totalInv } from "./theme";
 import { flowForType } from "./Investors";
 import { forfeitedDepositIncome } from "./ledgerUtils";
 import api from "./services/api";
+import { startsMaintenance, singaporeToday, maintenanceStartBlock } from "./maintenanceStart";
 
 // Desired profit margin layered on top of breakeven costs when deriving the monthly target.
 // Breakeven = money needed just to recover the car and cover its maintenance; the target
@@ -1298,6 +1299,13 @@ export const useFleetData = () => {
     if (opensMaintenance) {
       const rental = bookings.find(b => b.plate === newExpense.plate && !b.cancelled && !b.forceCompleted && b.handoverAt && !b.mileageIn);
       if (rental) return { error: `${newExpense.plate} is on rental (booking ${rental.id}), so a Repairs & Maintenance expense can't be added until it is returned.` };
+      const car = fleet.find(c => c.plate === newExpense.plate);
+      // A past start date is allowed only if the car was free all that day
+      // (today and future dates are not judged — see maintenanceStart.js).
+      if (startsMaintenance(newExpense.category, car)) {
+        const blocked = maintenanceStartBlock(bookings, newExpense.plate, newExpense.date);
+        if (blocked) return { error: blocked };
+      }
     }
     setExpenses(prev => [...prev, newExpense]);
     api.post("/expenses", newExpense).catch(onWriteError);
@@ -1315,7 +1323,7 @@ export const useFleetData = () => {
       setFleet(prev => prev.map(c => (c.plate === newExpense.plate && c.status !== "Maintenance" ? {
         ...c,
         status: "Maintenance",
-        maintenanceStartDate: newExpense.date || new Date().toISOString().slice(0, 10),
+        maintenanceStartDate: newExpense.date || singaporeToday(),
         maintenanceExpenseId: newExpense.id,
       } : c)));
     }

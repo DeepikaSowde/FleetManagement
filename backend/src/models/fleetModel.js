@@ -3,6 +3,7 @@
 // rest of the app works with clean JS objects.
 const db = require("../config/db");
 const Expense = require("./expenseModel");
+const { checkMaintenanceStartDate } = require("../utils/maintenanceDate");
 const Booking = require("./bookingModel");
 
 // Fields that feed the car's Vehicle Purchase expense (amount and date).
@@ -102,6 +103,12 @@ async function create(car) {
 // Only Complete Maintenance (which sends completeMaintenance: true) releases a
 // car from Maintenance, and a car out on rental can't be put into it.
 async function checkMaintenanceChange(client, current, updates) {
+  // A new or changed start date must pass the same check as an expense that
+  // starts maintenance; resending the stored one is fine.
+  const start = updates.maintenanceStartDate;
+  if (start && start !== current.maintenanceStartDate) {
+    checkMaintenanceStartDate(await Booking.forPlate(client, current.plate), current.plate, start);
+  }
   if (updates.status === undefined) return;
   const was = current.status === "Maintenance";
   const will = updates.status === "Maintenance";
