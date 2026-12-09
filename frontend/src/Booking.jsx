@@ -180,7 +180,7 @@ const actualReturnError = (b, date, time) => {
 // reported in HOURS (rounded up, never 0); monthly contracts in months.
 //
 // Two views, kept separate like the scheduled vs actual times:
-//   - "booked" (default, Total Rental Days): scheduled Pickup → scheduled
+//   - "booked" (default; the bookings list): scheduled Pickup → scheduled
 //     Return including any extension, in billable units — computeRentalDuration,
 //     the exact function the New Booking wizard prices and labels with (days
 //     rounded UP: 6 days 7.5 h = 7 days). Never changes on handover or return.
@@ -206,6 +206,22 @@ const bookingDurationOf = (b, mode = "booked") => {
   }
   const d = computeRentalDuration(b.start, b.end);
   return d.isHourly ? hoursDuration(d.units) : daysDuration(d.units);
+};
+// Total Rental Days (Rental Summary only): once the car has been handed over it
+// counts from the actual Vehicle Handover to the SCHEDULED Return (extensions
+// included), so an early handover adds days and a late one removes them. The
+// actual Return is never used here (that is Actual Rental Days). Before
+// handover it is the booked Pickup → Return. Hours under 24h, months for
+// monthly contracts, as before.
+const totalRentalDaysOf = (b) => {
+  if (!hasHandedOver(b)) return bookingDurationOf(b);
+  const from = rentalStartOf(b);
+  if (b.rentalType === "monthly") {
+    const ms = (from && b.end) ? (new Date(b.end) - new Date(from)) : 0;
+    const months = Math.max(1, parseInt(b.contractMonths, 10) || Math.round(Math.max(0, ms) / (30 * 86400000)) || 1);
+    return { unit: "month", isHourly: false, count: months, listCount: `${months} mo`, summary: `${months} Month${months === 1 ? "" : "s"}` };
+  }
+  return usedDuration(from, b.end);
 };
 // True once the pickup date/time has arrived but handover still hasn't
 // happened — used to surface an "Awaiting Handover" flag so staff notice
@@ -1782,7 +1798,7 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "3px 0", fontSize: 12 }}>
                   <span style={{ color: C.textMuted }}>Total Rental Days</span>
-                  <span style={{ color: C.navy, fontWeight: 600, textAlign: "right" }}>{bookingDurationOf(booking).summary}</span>
+                  <span style={{ color: C.navy, fontWeight: 600, textAlign: "right" }}>{totalRentalDaysOf(booking).summary}</span>
                 </div>
                 {hasHandedOver(booking) && (
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, padding: "3px 0", fontSize: 12 }}>
