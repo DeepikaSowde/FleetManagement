@@ -3101,7 +3101,16 @@ export default function FleetOpzApp() {
                   ) : (
                     <div style={{ fontSize: 12, color: C.textMuted, padding: "10px 0" }}>Select a car above to see its availability and pick rental dates.</div>
                   )}
-                  <FieldErr msg={fieldErrors.dates} />
+                  {/* While extending, Pickup is locked, so the date message belongs
+                      to the Return card: show it directly under that card (the
+                      right half of the row, past the duration chip). */}
+                  {extendMode ? (
+                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <div style={{ width: "calc(50% - 42px)", minWidth: 0 }}><FieldErr msg={fieldErrors.dates} /></div>
+                    </div>
+                  ) : (
+                    <FieldErr msg={fieldErrors.dates} />
+                  )}
 
                   {/* Instant availability check — re-evaluates on every
                       render, so it reacts immediately to a plate or date
