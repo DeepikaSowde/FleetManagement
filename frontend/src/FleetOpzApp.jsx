@@ -522,6 +522,10 @@ export default function FleetOpzApp() {
   // Extend mode is the same edit flow, but opened straight on the dates step with
   // a banner making clear the already-collected deposit is NOT charged again.
   const [extendMode, setExtendMode] = useState(false);
+  // An Active booking (car out with the customer) is edited for Customer Details
+  // only. Set when the editor opens; Extend keeps its own full wizard.
+  const [activeEditOpen, setActiveEditOpen] = useState(false);
+  const customerOnlyEdit = activeEditOpen && !extendMode;
   // Baseline captured when Extend opens, so the rental can auto-reprice as
   // New Rental = Original Rental + (extra days × daily rate) — preserving the
   // originally agreed price and adding only the extension at the daily rate.
@@ -1382,6 +1386,37 @@ export default function FleetOpzApp() {
     setBookingStep(2);
   };
 
+  // Active booking: Save Changes on Step 1 saves the Customer Details and
+  // nothing else (car, dates, pricing, payments and drivers are not sent).
+  const handleCustomerOnlySave = () => {
+    if (!editingBookingId) return;
+    if (!can("Bookings", "edit")) {
+      setWizardNotice("Your role does not have edit access to Bookings.");
+      return;
+    }
+    const errors = validateStep1();
+    setFieldErrors(prev => ({ ...prev, customer: undefined, ic: undefined, license: undefined, age: undefined, drivingExperience: undefined, address: undefined, ...errors }));
+    if (errors.contact) setContactError(errors.contact); else setContactError("");
+    if (Object.keys(errors).length) return;
+    const original = fleetData.bookings.find(b => b.id === editingBookingId);
+    const d = newBookingData;
+    const updates = {
+      customer: d.customer, ic: d.ic, contact: d.contact, contactCountryCode: d.contactCountryCode,
+      passport: d.passport, address: d.address, customerType: d.customerType,
+      age: d.age, ageGroup: getAgeGroup(d.age), drivingExperience: d.drivingExperience,
+      license: d.license, licenseExpiry: d.licenseExpiry,
+    };
+    const labels = { customer: "name", ic: "IC", contact: "contact", contactCountryCode: "contact", address: "address", customerType: "customer type", age: "age", drivingExperience: "driving experience", license: "licence" };
+    const changed = original ? [...new Set(Object.keys(labels).filter(k => String(original[k] ?? "") !== String(updates[k] ?? "")).map(k => labels[k]))] : [];
+    fleetData.updateBooking(editingBookingId, {
+      ...updates,
+      history: [...(original?.history || []), auditEntry("updated", `Customer details changed${changed.length ? `: ${changed.join(", ")}` : ""}`)],
+    });
+    closeNewBookingModal();
+    setActive("bookings");
+    setDetailBookingId(editingBookingId);
+  };
+
   // Step 2 → Step 3.
   const handleBookingStep2Next = () => {
     const errors = validateStep2();
@@ -1558,6 +1593,7 @@ export default function FleetOpzApp() {
   // getPreviousMileageFuel — either way they stay fully editable.
   const openEditBookingModal = (booking) => {
     if (isEditLocked(booking)) return;
+    setActiveEditOpen(booking.status === "Active");
     // Editing an existing booking loads its saved Total Rental Amount — treat it
     // as user-set so the pre-fill sync never overwrites it with the suggested total.
     rentalPrefillEditedRef.current = true;
@@ -1651,6 +1687,7 @@ export default function FleetOpzApp() {
   };
 
   const closeNewBookingModal = () => {
+    setActiveEditOpen(false);
     setExtendMode(false);
     setExtendBaseline(null);
     setWizardNotice("");
@@ -2669,12 +2706,17 @@ export default function FleetOpzApp() {
               {/* Horizontally scrollable on narrow screens so the 5 step labels never
                   clip — the modal shell itself has overflow:hidden, so without this
                   the step row would be cut off on mobile instead of scrolling. */}
+              {customerOnlyEdit && (
+                <div style={{ marginTop: 12, padding: "9px 14px", borderRadius: 10, background: C.bg, border: `1px solid ${C.border}`, fontSize: 12, color: C.textSec }}>
+                  🔒 This booking is Active. Only the Customer Details can be edited.
+                </div>
+              )}
               <div style={{ display: "flex", alignItems: "center", marginTop: 16, overflowX: "auto", paddingBottom: 2 }}>
                 {BOOKING_STEP_LABELS.flatMap((label, i) => {
                   const stepNum = i + 1;
                   const isActive = stepNum === bookingStep;
                   const stepEl = (
-                    <div key={`step-${stepNum}`} style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                    <div key={`step-${stepNum}`} title={customerOnlyEdit && stepNum > 1 ? "Locked for Active bookings" : undefined} style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, opacity: customerOnlyEdit && stepNum > 1 ? 0.4 : 1 }}>
                       <div style={{
                         width: 26, height: 26, borderRadius: "50%", flexShrink: 0,
                         display: "flex", alignItems: "center", justifyContent: "center",
@@ -4148,6 +4190,8 @@ export default function FleetOpzApp() {
               ) : uploadingAttachments ? (
                 // No moving on or saving until the chosen files have arrived.
                 <Btn primary disabled style={{ opacity: 0.6, cursor: "wait" }}>Uploading file…</Btn>
+              ) : bookingStep === 1 && customerOnlyEdit ? (
+                <Btn primary onClick={handleCustomerOnlySave}>Save Changes</Btn>
               ) : bookingStep === 1 ? (
                 <Btn primary onClick={handleBookingStep1Next}>Next →</Btn>
               ) : bookingStep === 2 ? (
