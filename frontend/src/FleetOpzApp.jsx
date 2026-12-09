@@ -40,6 +40,18 @@ import { totalFleetInvestment, totalInvestorInvestment } from "./InvestmentLimit
 // because they need guaranteed native `readOnly`/`disabled` behavior when a
 // field is locked after an existing-customer match — <Input>'s prop surface
 // isn't available to confirm it forwards those through.
+// Extend Booking: days are counted ONE way — the app-wide billing rule
+// (computeRentalDuration: pickup → return, rounded UP to whole days) — for the
+// original period and the new one alike. Extra days = new days − original
+// days, never below 0, so an untouched drop-off is exactly 0 extra days and
+// the label, the amount, the Payment step and the saved line always agree.
+const billableDays = (from, to) => {
+  const { hoursExact } = computeRentalDuration(from, to);
+  return hoursExact > 0 ? Math.ceil(hoursExact / 24) : 0;
+};
+const extensionExtraDays = (baseline, start, end) =>
+  baseline && start && end ? Math.max(0, billableDays(start, end) - baseline.origDays) : 0;
+
 const bookingFieldLabelStyle = { fontSize: 11, fontWeight: 600, color: C.textSec, display: "block", marginBottom: 6 };
 const bookingFieldInputStyle = (readOnly, hasError) => ({
   width: "100%", padding: "10px 12px", borderRadius: 8,
@@ -1174,6 +1186,14 @@ export default function FleetOpzApp() {
       errors.dates = "Return Date can't be earlier than the Pickup Date.";
     } else if (new Date(newBookingData.end) <= new Date(newBookingData.start)) {
       errors.returnTime = "Return Date & Time must be after the Pickup Date & Time";
+    } else if (extendMode && extendBaseline) {
+      // Extending must actually add a day: an untouched (or earlier) drop-off
+      // stops here, so nothing is added and the booking stays as it was.
+      if (new Date(newBookingData.end) <= new Date(extendBaseline.origEnd)) {
+        errors.dates = "Choose a later drop-off date to extend this booking.";
+      } else if (extensionExtraDays(extendBaseline, newBookingData.start, newBookingData.end) < 1) {
+        errors.dates = "That drop-off is still within the days already booked, so no extra day is added. Choose a later drop-off date.";
+      }
     }
     // Pickup Location is required for a new/edited booking, but NOT when
     // extending — the pickup already happened, so extending only changes the
@@ -1618,8 +1638,7 @@ export default function FleetOpzApp() {
     setBookingStep(2);
     // Capture the original period so the effect below can add only the extra
     // days' rent at the daily rate, keeping the original agreed price intact.
-    const daysBetween = (s, e) => (s && e ? Math.max(0, Math.round((new Date(e) - new Date(s)) / 86400000)) : 0);
-    const origDays = daysBetween(booking.start, booking.end);
+    const origDays = billableDays(booking.start, booking.end);
     const rate = Number(booking.rate) || 0;
     const rr = booking.rentalAmount;
     const origRental = (rr !== undefined && rr !== null && String(rr).trim() !== "" && !isNaN(Number(rr)))
@@ -1656,10 +1675,7 @@ export default function FleetOpzApp() {
   useEffect(() => {
     if (!extendMode || !extendBaseline || extendBaseline.rate <= 0) return;
     const { start, end } = newBookingData;
-    const nDays = (start && end)
-      ? Math.max(0, Math.round((new Date(end) - new Date(start)) / 86400000))
-      : extendBaseline.origDays;
-    const extension = Math.max(0, Math.round((nDays - extendBaseline.origDays) * extendBaseline.rate));
+    const extension = Math.max(0, Math.round(extensionExtraDays(extendBaseline, start, end) * extendBaseline.rate));
     setNewBookingData(prev => (String(extension) === String(prev.rentalAmount) ? prev : { ...prev, rentalAmount: String(extension) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [extendMode, extendBaseline, newBookingData.start, newBookingData.end]);
@@ -2133,10 +2149,7 @@ export default function FleetOpzApp() {
       const historyEntries = [auditEntry(historyEventType, changed.length ? `Changed: ${changed.join(", ")}` : "Details edited")];
       let extendUpdates = {};
       if (extendMode) {
-        const nDays = (newBookingData.start && newBookingData.end)
-          ? Math.max(0, Math.round((new Date(newBookingData.end) - new Date(newBookingData.start)) / 86400000))
-          : (extendBaseline?.origDays || 0);
-        const extraDays = Math.max(0, nDays - (extendBaseline?.origDays || 0));
+        const extraDays = extensionExtraDays(extendBaseline, newBookingData.start, newBookingData.end);
         const extensionAmt = Number(newBookingData.rentalAmount) || 0;
         // Collection Charge / Other Charges are real, new fees tied to THIS
         // extension (not a re-charge of whatever the original booking already
@@ -2473,7 +2486,7 @@ export default function FleetOpzApp() {
   // once the booking is actually created.
   const bookingCharges = extendMode ? [] : (newBookingData.charges || []);
   // Extension days (Extend mode) = current period − original period, for labels.
-  const bookingExtensionDays = extendMode && extendBaseline ? Math.max(0, bookingUnits - extendBaseline.origDays) : 0;
+  const bookingExtensionDays = extendMode ? extensionExtraDays(extendBaseline, newBookingData.start, newBookingData.end) : 0;
   const bookingChargesTaxableTotal = bookingCharges.filter(c => c.taxable).reduce((s, c) => s + (Number(c.amount) || 0), 0);
   const bookingChargesNonTaxableTotal = bookingCharges.filter(c => !c.taxable).reduce((s, c) => s + (Number(c.amount) || 0), 0);
   const bookingFixedSubtotal = bookingRateCharge + bookingDeliveryCharge + bookingCollectionCharge + bookingAdditionalDriverCharge + bookingOtherCharges;
@@ -3514,10 +3527,7 @@ export default function FleetOpzApp() {
                     </div>
 
                     {(() => {
-                      const nDays = (newBookingData.start && newBookingData.end)
-                        ? Math.max(0, Math.round((new Date(newBookingData.end) - new Date(newBookingData.start)) / 86400000))
-                        : (extendBaseline?.origDays || 0);
-                      const extraDays = Math.max(0, nDays - (extendBaseline?.origDays || 0));
+                      const extraDays = extensionExtraDays(extendBaseline, newBookingData.start, newBookingData.end);
                       return (
                         <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: "14px 16px", background: C.bg, marginBottom: 14 }}>
                           <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0" }}>
