@@ -1875,7 +1875,7 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
                         <>
                         <div style={{ fontSize: 12.5, fontWeight: 700, color: C.red, marginBottom: 10 }}>Cancel this booking</div>
                         {/* Flex-wrap layout, weighted via flex-basis so the longest select
-                            option ("Company (RDK) — deposit refunded") and the Refund
+                            option ("Company — deposit refunded") and the Refund
                             Reference placeholder both fit without clipping on desktop —
                             and, unlike a fixed grid, wraps cleanly onto multiple rows
                             on narrow/mobile screens instead of squeezing unreadably. */}
@@ -1889,7 +1889,7 @@ const BookingDetailModal = ({ booking, bookings, fleet, activeTab, setActiveTab,
                               // Customer → nothing refunded (forfeited).
                               setCancelDepositOut(v === "customer" ? "0" : String(depositHeld));
                             }} style={detailInputStyle}>
-                              <option value="company">Company (RDK) — deposit refunded</option>
+                              <option value="company">Company — deposit refunded</option>
                               <option value="customer">Customer — deposit forfeited</option>
                             </select>
                           </div>

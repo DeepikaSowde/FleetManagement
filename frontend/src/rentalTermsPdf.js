@@ -1,4 +1,4 @@
-// Static "Terms and Conditions" content — Pages 2, 3 and 4 of the signed RDK
+// Static "Terms and Conditions" content — Pages 2, 3 and 4 of the signed
 // Vehicle Rental Agreement — appended after the Agreement's own Page 1 (see
 // rentalAgreement.js: generateRentalAgreementPdf calls appendTermsAndConditionsPages
 // once the Page 1 form is drawn). This is fixed legal boilerplate, not derived
@@ -18,7 +18,7 @@ const navy = [15, 23, 42];
 const slate = [40, 40, 40];
 
 const DEFINITIONS = [
-  { letter: "a.", text: "OWNER - means RDK TRADING Pte Ltd is successors-in-title, affiliates, subsidiaries, partners & assigns" },
+  { letter: "a.", text: "OWNER - means DEMO FLEET RENTALS Pte Ltd is successors-in-title, affiliates, subsidiaries, partners & assigns" },
   { letter: "b.", text: "RENTER - means the person(s) signing this agreement, any other person or entity to which the charges incurred under this agreement are to be billed, and any ADDITIONAL DRIVER shown on the first page of this Agreement or otherwise permitted to drive the vehicle with the written consent of the OWNER." },
   { letter: "c.", text: "VEHICLE - means the motor vehicle or any substitute or replacement vehicle described in this Agreement and/or other Form of Records, includes all tires, tools, accessories, equipment, keys, parts and vehicle documents in or on the vehicle." },
 ];

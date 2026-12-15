@@ -7,7 +7,7 @@ import { Card, CardHeader, PlateBadge, Badge } from "./components";
 import { buildLedgerRows, cashNet } from "./ledgerUtils";
 
 // Cash Flow Forecast — a rolling projection of cash on hand across future
-// months (like the RDK "Cash Flow reference" sheet). Receipts can be forecast
+// months (like a "Cash Flow reference" sheet). Receipts can be forecast
 // two ways (the "Forecast method" toggle):
 //   • CAGR Targets — each car's saved CAGR tier (chosen when the vehicle was
 //     added) drives its monthly receipt automatically = targetRate ×

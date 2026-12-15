@@ -14,7 +14,7 @@ import DepositRefunds from "./DepositRefunds";
 //                          when refunded (deposits move cash but are NOT profit,
 //                          so they never touch the P&L — only this cash ledger)
 //   • Investments       -> "Investment" credits (investor capital in; cash only,
-//                          not profit). TEMP: seeded from the RDK Excel (data.js).
+//                          not profit). TEMP: seeded from sample data (data.js).
 //   • Dividends         -> "Dividend" debits (profit paid out to investors; cash
 //                          leaves, but it is not an expense and never hits P&L)
 // with a running balance and Opening/Credit/Debit/Closing summary, filtered by

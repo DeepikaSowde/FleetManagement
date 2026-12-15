@@ -8,7 +8,7 @@ import { Card, CardHeader, Btn, Badge, PlateBadge, Pagination } from "./componen
 import { DATE_MIN, DATE_MAX } from "./validation";
 import { singaporeToday, startsMaintenance } from "./maintenanceStart";
 
-// Categories from RDK Trading's real ledger (RDK_Car Rental_Database.xlsx).
+// Expense categories used across the app.
 const CATEGORIES = [
   "Vehicle Purchase", "New Vehicle Advance Paid", "Insurance", "Road Tax & Transfer Fee",
   "LTA Fee", "LTA Transfer", "Registration", "Inspection", "Internal Sticker", "Fuel",

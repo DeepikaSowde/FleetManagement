@@ -14,14 +14,14 @@ import { computeMileageSplit } from "./mileage";
 // details, not read from booking data. Update to match your business before
 // shipping; nothing else in this file needs to change.
 export const COMPANY_INFO = {
-  name: "RDK Trading Pte Ltd",
-  legalName: "RDK Trading Pte. Ltd.",
-  addressLines: ["81 UBI Avenue 4, #11-22 UB. HBE, Singapore 408830"],
-  uen: "202416072K",
-  email: "RDKtrading1995@gmail.com",
-  phone: "84605545",
-  bank: "DBS Current: 0721375478",
-  paynow: "PayNow UEN: 202416072K",
+  name: "Demo Fleet Rentals Pte Ltd",
+  legalName: "Demo Fleet Rentals Pte. Ltd.",
+  addressLines: ["1 Sample Road, #01-01, Singapore 000000"],
+  uen: "000000000X",
+  email: "demo@example.com",
+  phone: "80000000",
+  bank: "Sample Bank Current: 000-000000-0",
+  paynow: "PayNow UEN: 000000000X",
 };
 
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -126,7 +126,7 @@ export const generateInvoicePdf = (booking, car, inv) => {
 
   let y = 16;
 
-  // --- Header: RDK logo (left) + company address/contact (right) ---
+  // --- Header: company logo (left) + company address/contact (right) ---
   // The logo is embedded as a base64 PNG (invoiceLogo.js) so this synchronous
   // generator can draw it directly, with no async image loading. It already
   // carries the company name, so no separate name line is printed. Height

@@ -1,6 +1,7 @@
 import jsPDF from "jspdf";
 import { computeBookingInvoice } from "./useFleetData";
 import { INVOICE_LOGO_DATA_URI, INVOICE_LOGO_ASPECT } from "./invoiceLogo";
+import { COMPANY_INFO } from "./invoicePdf";
 import { appendTermsAndConditionsPages } from "./rentalTermsPdf";
 import { TRANSACTION_METHODS } from "./theme";
 
@@ -90,7 +91,7 @@ function bodyText(doc, x, y, text, size = 9) {
  * @param {object} [companyInfo] - optional { companyName } override
  */
 export function generateRentalAgreementPdf(booking, car, companyInfo = {}) {
-  const companyName = companyInfo.companyName || "RDK Trading Pte Ltd";
+  const companyName = companyInfo.companyName || COMPANY_INFO.name;
 
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const pageWidth = 210;
@@ -112,7 +113,7 @@ export function generateRentalAgreementPdf(booking, car, companyInfo = {}) {
   doc.setFontSize(7.5);
   doc.setTextColor(90);
   let hy = y + 8;
-  ["81 UBI Avenue 4, #11-22 UB. HBE, Singapore 408830", "UEN: 202416072K", "Email: RDKtrading1995@gmail.com", "Mobile/WhatsApp: 84605545"].forEach((line) => {
+  [COMPANY_INFO.addressLines[0], `UEN: ${COMPANY_INFO.uen}`, `Email: ${COMPANY_INFO.email}`, `Mobile/WhatsApp: ${COMPANY_INFO.phone}`].forEach((line) => {
     doc.text(line, hx, hy);
     hy += 3.6;
   });
