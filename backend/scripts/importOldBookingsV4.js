@@ -4,6 +4,8 @@
 //   node scripts/importOldBookingsV4.js "<file.xlsx>"            dry run: prints every booking + every problem, writes nothing
 //   node scripts/importOldBookingsV4.js "<file.xlsx>" --commit   inserts, only if the dry run is clean
 //   add --json to the dry run to also print each booking exactly as it would be stored
+//   add --only 4,5 to import just those S.No(s) (the other rows are ignored, errors in them too)
+//   add --day-first when Excel has read the file's dates as MONTH/DAY (see "Dates" below)
 //
 // Sheets read: "Bookings" (one row per booking; extensions, payments and
 // additional drivers are numbered column blocks on the same row) and
@@ -24,6 +26,18 @@
 //   - Car changes are NOT imported (they need the live Change Car flow): a
 //     booking marked "Was Car Changed? = Yes", or any row in the Car Changes
 //     sheet, is reported as an error so nothing is silently dropped.
+// Car changes ARE imported: each row of the "Car Changes" sheet becomes a closed
+// car-history segment on the booking, exactly as Change Car stores it (old car
+// closed off at the change time, the booking's plate becomes the new car, the
+// price difference becomes a "rate_adjustment" swap charge, the old car's share
+// of the rental is worked out with the same day rule as frontend/src/carSwap.js).
+// The Bookings sheet's Vehicle Registration Number is the FIRST car.
+//
+// Dates: real Excel dates are read as they are stored. When a file was typed in
+// day/month/year but Excel stored it as month/day (so 01/10/2026 became 10 Jan),
+// run with --day-first: every date whose day part is 12 or less has its day and
+// month swapped back (a day above 12 cannot have been misread, so it is kept).
+// The dry run prints the dates it read for each booking so they can be checked.
 // Nothing is written unless every row is error-free and --commit is given.
 
 const path = require("path");
@@ -44,11 +58,14 @@ const cellText = (v) => {
 };
 const pad = (n) => String(n).padStart(2, "0");
 
+let DAY_FIRST = false; // set by --day-first
+const setDayFirst = (on) => { DAY_FIRST = !!on; };
 function ymd(v) {
   if (isBlank(v)) return null;
   if (v instanceof Date) {
     const y = v.getUTCFullYear(), m = v.getUTCMonth() + 1, d = v.getUTCDate();
     if (y === 1899 && m === 12 && d === 30) return null; // a time-only cell
+    if (DAY_FIRST && d <= 12 && d !== m) return `${y}-${pad(d)}-${pad(m)}`; // Excel read day/month as month/day
     return `${y}-${pad(m)}-${pad(d)}`;
   }
   const s = String(v).trim();
@@ -118,7 +135,7 @@ function readRows(ws) {
   return rows;
 }
 
-function mapRow(row, seq, carChangeSnos) {
+function mapRow(row, seq, changeRows = []) {
   const g = (h) => row[h];
   const errors = [], warnings = [];
   const customer = text(g("customer name"));
@@ -179,9 +196,12 @@ function mapRow(row, seq, carChangeSnos) {
   const last = ext[ext.length - 1];
   const endDate = last ? last.returnDate : origDate, endTime = last ? last.returnTime : origTime;
 
-  // ── car changes: checked, not imported ──
+  // ── car changes (rows of the Car Changes sheet for this S.No) ──
+  const wasChanged = yes(g("was car changed"));
   if (isBlank(g("was car changed"))) errors.push("Was Car Changed? (Yes/No) is required");
-  if (yes(g("was car changed")) || carChangeSnos.has(String(sno))) errors.push("Car changes are not imported by this script — enter this booking's Change Car manually after the import");
+  if (wasChanged && !changeRows.length) errors.push("Was Car Changed? is Yes but the Car Changes sheet has no row for this S.No");
+  if (!wasChanged && changeRows.length) errors.push("The Car Changes sheet has a row for this S.No but Was Car Changed? is not Yes");
+  if (changeRows.length && (cancelled || upcoming)) errors.push("A cancelled or upcoming booking cannot have a car change (the car must have been handed over)");
 
   // ── money ──
   const rental = num(g("total rental amount"));
@@ -305,17 +325,134 @@ function mapRow(row, seq, carChangeSnos) {
     charges, payments: pays, comments: isBlank(g("remarks")) ? undefined : text(g("remarks")), createdAt: new Date().toISOString(),
   };
 
+  const swap = changeRows.length && !cancelled && !upcoming
+    ? applyCarChanges({ booking, changeRows, seq, rental, extRental: ext.reduce((a, e) => a + e.charged, 0), errors, warnings })
+    : { total: 0, refunded: 0 };
+  const swapAdjustments = swap.total;
+
   // Charged vs collected — a warning only: the client may carry real balances.
-  const charged = rental + delivery + collection + driverCharge + other + fuelCharge + fines + ext.reduce((a, e) => a + e.charged, 0);
-  const paid = pays.reduce((a, p) => a + p.amount, 0);
+  const charged = rental + delivery + collection + driverCharge + other + fuelCharge + fines + swapAdjustments + ext.reduce((a, e) => a + e.charged, 0);
+  const paid = pays.reduce((a, p) => a + p.amount, 0) + swap.refunded;
   const note = `charged ${charged.toFixed(2)}${vat ? " (before VAT)" : ""} · collected ${paid.toFixed(2)}`;
   if (completed && !vat && Math.abs(charged - paid) > 0.01) warnings.push(`Completed booking is not fully settled: ${note}`);
 
   return {
     seq, sno, customer, plate, booking, note, warnings, errors, row: row.__row,
     customerRecord: { ic, name: customer, contact: digits, license: licence, customerType },
-    span: !cancelled && start && end ? [start, end] : null,
+    windows: cancelled ? [] : carWindows(booking),
+    plates: [plate, ...(booking.carHistory || []).map((s) => s.plate), booking.plate],
+    dates: [["Pickup", pickupDate], ["Handover", handoverDate], ["Return", origDate], ["Final return", endDate], ["Actual return", completed ? actualDate : null],
+      ...changeRows.map((c, i) => [`Car change ${i + 1}`, ymd(c["change date"])])]
+      .filter(([, d]) => d).map(([k, d]) => `${k} ${d.split("-").reverse().join("/")}`).join(" · "),
   };
+}
+
+// The stretches of time each car holds on a booking (closed segments, then the current car).
+function carWindows(b) {
+  const hist = (b.carHistory || []).map((s) => ({ plate: s.plate, from: s.from, to: s.to }));
+  return [...hist, { plate: b.plate, from: b.currentCarFrom || b.start, to: b.end }].filter((w) => w.plate && w.from && w.to);
+}
+
+// Whole calendar days by date part (frontend calendarDaysBetween).
+const calDays = (a, b) => {
+  const u = (v) => { const [y, m, d] = String(v).slice(0, 10).split("-").map(Number); return Date.UTC(y, m - 1, d); };
+  return a && b ? Math.max(0, Math.round((u(b) - u(a)) / 86400000)) : 0;
+};
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+// Turns the Car Changes rows into what Change Car stores: carHistory segments,
+// rate_adjustment charges, history entries, and the booking's new current car.
+// Returns the total of the price differences (for the charged-vs-collected note).
+function applyCarChanges({ booking, changeRows, seq, rental, extRental, errors, warnings }) {
+  const T = (v) => text(v);
+  const parsed = changeRows.map((c) => ({ c, date: ymd(c["change date"]), time: hm(c["change time"]) }));
+  parsed.forEach((p, i) => {
+    if (!p.date) errors.push(`Car Change ${i + 1}: Change Date is required`);
+    if (!p.time) errors.push(`Car Change ${i + 1}: Change Time is required`);
+  });
+  if (parsed.some((p) => !p.date || !p.time)) return { total: 0, refunded: 0 };
+  parsed.sort((a, b) => `${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
+
+  const end = booking.end;
+  const hours = (new Date(end) - new Date(booking.start)) / 3600000;
+  const isHourly = hours > 0 && hours < 24;
+  const units = isHourly ? Math.max(1, Math.ceil(hours)) : Math.max(1, Math.ceil(hours / 24));
+  const exactDaily = (rental + extRental) / units;
+
+  let curPlate = booking.plate, curFrom = booking.handoverAt, curRate = Number(booking.rate) || 0;
+  let remaining = rental, anyNew = false, total = 0;
+  let curOdo = booking.startingMileage ?? null, curFuel = booking.fuelLevel ?? null, curStaffKm = Number(booking.staffToCustomerKm) || 0;
+  const segs = [], charges = [], history = [], refunds = [];
+  if (!curFrom) { errors.push("A booking with a car change needs a Vehicle Handover (or Pickup) date"); return { total: 0, refunded: 0 }; }
+
+  parsed.forEach(({ c, date, time }, i) => {
+    const label = `Car Change ${i + 1}`;
+    const swapAt = `${date}T${time}`;
+    const oldPlate = T(c["old car registration number"]), newPlate = T(c["new car registration number"]);
+    if (!oldPlate || !newPlate) { errors.push(`${label}: Old and New Car Registration Number are required`); return; }
+    if (oldPlate !== curPlate) errors.push(`${label}: Old Car "${oldPlate}" is not the car the booking had at that time (${curPlate})`);
+    if (newPlate === oldPlate) errors.push(`${label}: the New Car must be different from the Old Car`);
+    if (swapAt < curFrom) errors.push(`${label}: Change Date/Time (${swapAt.replace("T", " ")}) is before the car was handed over (${curFrom.replace("T", " ")})`);
+    if (swapAt >= end) errors.push(`${label}: Change Date/Time (${swapAt.replace("T", " ")}) must be before the booking's return (${end.replace("T", " ")})`);
+    if (booking.actualReturnAt && swapAt > booking.actualReturnAt) errors.push(`${label}: Change Date/Time is after the Actual Return`);
+
+    const oldKm = numOrNull(c["old car return mileage"]), newKm = numOrNull(c["new car starting mileage"]);
+    const oldFuel = fuel(c["old car return fuel level"], `${label} Old Car Return Fuel Level`, errors);
+    const newFuel = fuel(c["new car fuel level"], `${label} New Car Fuel Level`, errors);
+    if (oldKm !== null && curOdo !== null && oldKm < curOdo + curStaffKm) errors.push(`${label}: Old Car Return Mileage (${oldKm}) is less than its mileage at handover (${curOdo + curStaffKm})`);
+
+    const newRate = numOrNull(c["new daily rate"]);
+    const rateMode = newRate !== null ? "new" : "same";
+    const oldDays = calDays(curFrom, swapAt), newDays = calDays(swapAt, end);
+    const perDay = isHourly ? curRate : anyNew ? curRate : exactDaily;
+    let share = round2(!isHourly ? Math.min(oldDays * perDay, remaining) : oldDays + newDays > 0 ? (remaining * oldDays) / (oldDays + newDays) : 0);
+    const computedAdj = rateMode === "new" ? round2(Math.max((newRate - perDay) * newDays, -remaining)) : 0;
+    const given = numOrNull(c["price difference"]);
+    const adj = given !== null ? round2(given) : computedAdj;
+    if (given !== null && Math.abs(given - computedAdj) > 0.01) {
+      warnings.push(`${label}: Price Difference ${given} differs from what Change Car would calculate (${computedAdj}: (new rate ${newRate ?? "—"} − ${round2(perDay)}) × ${newDays} day(s)). The sheet's ${given} is used.`);
+    }
+    if (!isHourly && remaining + adj < share) share = round2(Math.max(0, remaining - newDays * perDay));
+
+    segs.push({
+      swapId: `SW-import-${seq}-${i + 1}`, plate: oldPlate, from: curFrom, to: swapAt,
+      startOdo: curOdo, staffKm: curStaffKm, endOdo: oldKm, startFuel: curFuel, endFuel: oldFuel ?? null,
+      rate: curRate, days: oldDays, rentalShare: share, rateMode,
+      reason: T(c["reason"]) || null, approvedBy: null, depositTopUp: null, depositTopUpMethod: null, depositTopUpReference: null,
+      changedBy: "Import", changedAt: new Date().toISOString(),
+    });
+    if (adj !== 0) {
+      charges.push({
+        id: `swap-import-${seq}-${i + 1}`, swapId: `SW-import-${seq}-${i + 1}`, type: adj > 0 ? "upgrade" : "downgrade", kind: "rate_adjustment",
+        label: `Vehicle change ${adj > 0 ? "upgrade" : "downgrade"} (${oldPlate} to ${newPlate}, ${newDays} day${newDays === 1 ? "" : "s"} at ${round2(newRate ?? perDay)}/day)`,
+        amount: adj, taxable: false, origin: "swap", addedAt: swapAt, by: "Import",
+      });
+    }
+    // A negative Price Difference means money was given back at the swap: recorded as a
+    // cash refund (a negative payment, like Change Car's refund), so no overpaid balance is left.
+    if (adj < 0) {
+      refunds.push({ id: `SW-import-${seq}-${i + 1}-refund`, swapId: `SW-import-${seq}-${i + 1}`, amount: adj, method: "Cash", reference: "", addedAt: swapAt, origin: "swap-refund", by: "Import" });
+      warnings.push(`${label}: the ${Math.abs(adj)} refund is recorded as paid in Cash on ${date} at ${time} (the sheet has no refund method)`);
+    }
+    history.push({ id: `h-import-${seq}-swap-${i + 1}`, type: "car_changed", at: swapAt, by: "Import",
+      detail: [`${oldPlate} → ${newPlate}`, `${oldDays} day(s) on ${oldPlate}, ${newDays} on ${newPlate}`, rateMode === "new" ? `New car's rate ${newRate}` : "Same rate", adj ? `Price difference ${adj}` : null, T(c["reason"]) ? `Reason: ${T(c["reason"])}` : null].filter(Boolean).join(" · ") });
+
+    total += adj; remaining = round2(remaining - share + adj);
+    if (rateMode === "new") { curRate = newRate; anyNew = true; }
+    curPlate = newPlate; curFrom = swapAt; curOdo = newKm; curFuel = newFuel ?? null; curStaffKm = 0;
+  });
+
+  booking.plate = curPlate;
+  booking.currentCarFrom = curFrom;
+  booking.carHistory = segs;
+  booking.rate = curRate;
+  booking.startingMileage = curOdo ?? undefined;
+  booking.staffToCustomerKm = 0;
+  booking.fuelLevel = curFuel ?? undefined;
+  booking.charges = [...booking.charges, ...charges];
+  booking.payments = [...(booking.payments || []), ...refunds];
+  booking.history = [...(booking.history || []), ...history];
+  return { total, refunded: refunds.reduce((a, r) => a + r.amount, 0) };
 }
 
 async function analyse(filePath, knownPlates) {
@@ -323,22 +460,30 @@ async function analyse(filePath, knownPlates) {
   await wb.xlsx.readFile(path.resolve(filePath));
   const ws = wb.getWorksheet("Bookings");
   if (!ws) throw new Error('Sheet "Bookings" not found');
-  const carChangeSnos = new Set();
+  const changesBySno = new Map();
   const cc = wb.getWorksheet("Car Changes");
-  if (cc) readRows(cc).forEach((r) => { const s = r["booking s.no"] ?? r["s.no"]; if (!isBlank(s)) carChangeSnos.add(String(s)); });
-  const mapped = readRows(ws).map((r, i) => mapRow(r, i + 1, carChangeSnos));
+  if (cc) readRows(cc).forEach((r) => {
+    const s = r["booking s.no"] ?? r["s.no"];
+    if (!isBlank(s)) changesBySno.set(String(s), [...(changesBySno.get(String(s)) || []), r]);
+  });
+  const mapped = readRows(ws).map((r, i) => mapRow(r, i + 1, changesBySno.get(String(r["s.no"])) || []));
+  for (const s of changesBySno.keys()) {
+    if (!mapped.some((m) => String(m.sno) === s)) throw new Error(`Car Changes sheet refers to Booking S.No ${s}, which is not in the Bookings sheet`);
+  }
 
   const seen = new Map();
   mapped.forEach((m) => {
     const k = String(m.sno);
     if (seen.has(k)) m.errors.push(`S.No ${k} is used more than once (rows ${seen.get(k)} and ${m.row})`); else seen.set(k, m.row);
-    if (m.plate && knownPlates && !knownPlates.has(m.plate)) m.errors.push(`Vehicle "${m.plate}" is not in the Fleet — add the car first`);
+    if (knownPlates) [...new Set(m.plates)].filter((p) => p && !knownPlates.has(p)).forEach((p) => m.errors.push(`Vehicle "${p}" is not in the Fleet — add the car first`));
   });
   // The server refuses two bookings on one car at the same time (even old ones).
   mapped.forEach((a, i) => mapped.slice(i + 1).forEach((b) => {
-    if (a.plate && a.plate === b.plate && a.span && b.span && a.span[0] < b.span[1] && b.span[0] < a.span[1]) {
-      const msg = (o) => `Overlaps S.No ${o.sno} on ${a.plate} (${o.span[0].replace("T", " ")} to ${o.span[1].replace("T", " ")})`;
-      a.errors.push(msg(b)); b.errors.push(msg(a));
+    for (const wa of a.windows) for (const wb2 of b.windows) {
+      if (wa.plate === wb2.plate && wa.from < wb2.to && wb2.from < wa.to) {
+        const msg = (w) => `Overlaps S.No ${w === wb2 ? b.sno : a.sno} on ${wa.plate} (${w.from.replace("T", " ")} to ${w.to.replace("T", " ")})`;
+        a.errors.push(msg(wb2)); b.errors.push(msg(wa));
+      }
     }
   }));
   return mapped;
@@ -348,6 +493,9 @@ function report(mapped, verbose) {
   let ok = true;
   for (const m of mapped) {
     console.log(`--- Row ${m.row} · S.No ${m.sno}: ${m.customer || "(no name)"} / ${m.plate || "(no plate)"} — ${m.note}`);
+    if (m.dates) console.log(`  Dates read: ${m.dates}  (day/month/year)`);
+    if (m.booking.carHistory) m.booking.carHistory.forEach((sg, k) => console.log(`  Car change ${k + 1}: ${sg.plate} (${sg.from.replace("T", " ")} → ${sg.to.replace("T", " ")}, ${sg.days} day(s), share ${sg.rentalShare}) → next car`));
+    if (m.booking.carHistory) console.log(`  Current car: ${m.booking.plate} from ${m.booking.currentCarFrom.replace("T", " ")}`);
     if (verbose) console.log(JSON.stringify(m.booking, null, 2));
     m.warnings.forEach((w) => console.log(`  WARNING: ${w}`));
     m.errors.forEach((e) => { ok = false; console.log(`  ERROR: ${e}`); });
@@ -357,12 +505,26 @@ function report(mapped, verbose) {
 
 async function main() {
   const file = process.argv[2], commit = process.argv.includes("--commit");
-  if (!file) { console.error('Usage: node scripts/importOldBookingsV4.js "<file.xlsx>" [--commit] [--json]'); process.exit(1); }
+  if (!file) { console.error('Usage: node scripts/importOldBookingsV4.js "<file.xlsx>" [--commit] [--json] [--day-first] [--only 1,2]'); process.exit(1); }
+  setDayFirst(process.argv.includes("--day-first"));
+  if (DAY_FIRST) console.log("--day-first: dates stored by Excel as month/day are being swapped back to day/month.\n");
   const db = require("../src/config/db");
   const bookingModel = require("../src/models/bookingModel");
   const customerModel = require("../src/models/customerModel");
   const { rows: cars } = await db.query("SELECT plate FROM cars");
-  const mapped = await analyse(file, new Set(cars.map((c) => c.plate)));
+  const onlyArg = process.argv.indexOf("--only");
+  const only = onlyArg > -1 ? new Set(String(process.argv[onlyArg + 1]).split(",").map((x) => x.trim())) : null;
+  let mapped = await analyse(file, new Set(cars.map((c) => c.plate)));
+  if (only) {
+    mapped = mapped.filter((m) => only.has(String(m.sno)));
+    if (mapped.length !== only.size) { console.error(`--only: S.No(s) not found in the file: ${[...only].filter((x) => !mapped.some((m) => String(m.sno) === x)).join(", ")}`); process.exit(1); }
+  }
+  // Each car's time on a booking must not overlap a booking already in the system.
+  const existingBookings = await bookingModel.getAll();
+  const winsOf = (b) => (b.cancelled ? [] : carWindows({ ...b, end: b.actualReturnAt && b.actualReturnAt < b.end ? b.actualReturnAt : b.end }));
+  for (const m of mapped) for (const w of m.windows) for (const ex of existingBookings) for (const ew of winsOf(ex)) {
+    if (ew.plate === w.plate && w.from < ew.to && ew.from < w.to) m.errors.push(`${w.plate} (${w.from.replace("T", " ")} to ${w.to.replace("T", " ")}) overlaps existing booking ${ex.id} (${ex.customer || "—"})`);
+  }
   console.log(`Read ${mapped.length} booking row(s). Fleet has ${cars.length} car(s).\n`);
   if (!report(mapped, process.argv.includes("--json"))) { console.log("\nErrors found — fix the Excel file and re-run. NOTHING was written."); process.exit(1); }
   if (!commit) { console.log(`\nDry run only — all ${mapped.length} booking(s) look valid. Re-run with --commit to insert them.`); process.exit(0); }
@@ -378,5 +540,5 @@ async function main() {
   console.log(`\nDone — ${mapped.length} booking(s) inserted.`);
 }
 
-module.exports = { analyse, mapRow, report, main };
+module.exports = { analyse, mapRow, report, main, setDayFirst };
 if (require.main === module) main().then(() => process.exit(0)).catch((e) => { console.error(e); process.exit(1); });
